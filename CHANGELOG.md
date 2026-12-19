@@ -21,6 +21,14 @@
   the engine's defaults in place, and existing indexes are unaffected. Configs
   that still contain these keys continue to deserialize.
 
+### Fixed
+
+- `get_synonyms`, `get_stopwords` and `get_default_stopwords` now send the
+  ingest key instead of the read key. The engine requires synonym, stopword or
+  document permissions for these reads, so a search-only read key always got a
+  401. A client configured without an ingest key now gets
+  `Error::Configuration` from them.
+
 ## 0.1.0
 
 Initial release. An async Rust client for the Searchcraft API, targeting

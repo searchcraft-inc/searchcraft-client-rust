@@ -1034,7 +1034,7 @@ async fn get_stopwords_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/stopwords"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!(["the", "a", "is"]))),
@@ -1118,7 +1118,7 @@ async fn get_synonyms_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/synonyms"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
                 "nyc": ["new york city"]
@@ -1204,7 +1204,7 @@ async fn get_default_stopwords_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/stopwords/default"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!(["the", "of", "and"]))),
@@ -1216,6 +1216,28 @@ async fn get_default_stopwords_sends_correct_request() {
     let client = test_client(&server.uri());
     let resp = client.get_default_stopwords("products").await.unwrap();
     assert_eq!(resp, vec!["the", "of", "and"]);
+}
+
+#[tokio::test]
+async fn synonym_and_stopword_reads_require_ingest_key() {
+    // The engine refuses these reads to a search-only key, so a client with
+    // only a read key must fail before sending anything.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let config = Config::new(&server.uri(), Some("test-read-key"), None::<String>).unwrap();
+    let client = SearchcraftClient::from_config(config).unwrap();
+
+    let err = client.get_synonyms("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
+    let err = client.get_stopwords("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
+    let err = client.get_default_stopwords("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
 }
 
 #[tokio::test]

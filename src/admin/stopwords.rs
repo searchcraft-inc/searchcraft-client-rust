@@ -1,7 +1,8 @@
 //! Stopword management endpoints.
 //!
-//! Stopwords are terms the engine ignores at index and query time. Reading the
-//! list uses the read key; changing it uses the ingest key.
+//! Stopwords are terms the engine ignores at index and query time. Every call
+//! uses the ingest key, reading the lists included: the engine requires
+//! stopword or document permissions for all of them, which a read key lacks.
 
 use reqwest::Method;
 
@@ -16,13 +17,13 @@ impl SearchcraftClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured, or [`Error::NotFound`](crate::Error::NotFound) if the
-    /// index does not exist.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
+    /// ingest key is configured, or [`Error::NotFound`](crate::Error::NotFound)
+    /// if the index does not exist.
     pub async fn get_stopwords(&self, index_name: &str) -> error::Result<Vec<String>> {
         let path = format!("index/{index_name}/stopwords");
         self.transport
-            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .request_data(Method::GET, &path, Operation::Write, None::<&()>)
             .await
     }
 
@@ -35,13 +36,13 @@ impl SearchcraftClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured, or [`Error::NotFound`](crate::Error::NotFound) if the
-    /// index does not exist.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
+    /// ingest key is configured, or [`Error::NotFound`](crate::Error::NotFound)
+    /// if the index does not exist.
     pub async fn get_default_stopwords(&self, index_name: &str) -> error::Result<Vec<String>> {
         let path = format!("index/{index_name}/stopwords/default");
         self.transport
-            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .request_data(Method::GET, &path, Operation::Write, None::<&()>)
             .await
     }
 

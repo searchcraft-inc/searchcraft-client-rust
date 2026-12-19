@@ -1,6 +1,7 @@
 //! Synonym management endpoints.
 //!
-//! Reading the synonym map uses the read key; changing it uses the ingest key.
+//! Every call uses the ingest key, reading the map included: the engine
+//! requires synonym permissions for all of them, which a read key lacks.
 
 use reqwest::Method;
 
@@ -17,13 +18,13 @@ impl SearchcraftClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured, or [`Error::NotFound`](crate::Error::NotFound) if the
-    /// index does not exist.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
+    /// ingest key is configured, or [`Error::NotFound`](crate::Error::NotFound)
+    /// if the index does not exist.
     pub async fn get_synonyms(&self, index_name: &str) -> error::Result<SynonymsMap> {
         let path = format!("index/{index_name}/synonyms");
         self.transport
-            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .request_data(Method::GET, &path, Operation::Write, None::<&()>)
             .await
     }
 
