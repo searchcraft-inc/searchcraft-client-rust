@@ -4,7 +4,7 @@
 //! - [`types`] — request/response models for search operations.
 //! - [`query`] — an idiomatic builder for constructing search queries.
 //! - Extension methods on [`SearchcraftClient`] for
-//!   executing index and federation searches.
+//!   executing index and federation searches and summaries.
 
 pub mod query;
 pub mod types;
@@ -13,8 +13,9 @@ mod sse;
 
 use std::collections::VecDeque;
 
-/// Re-exported so callers can drive [`SearchcraftClient::search_summary`]
-/// without depending on a matching `futures-util` version themselves.
+/// Re-exported so callers can drive [`SearchcraftClient::search_summary`] and
+/// [`SearchcraftClient::search_federation_summary`] without depending on a
+/// matching `futures-util` version themselves.
 pub use futures_util::stream::{Stream, StreamExt};
 
 use reqwest::Method;
@@ -127,8 +128,9 @@ impl SearchcraftClient {
     /// Sends a `POST /index/{index_name}/search/summary` request and decodes
     /// the Server-Sent Events response. Added in engine 0.10.0; requires AI
     /// features to be enabled for the index (see
-    /// [`get_index_capabilities`](Self::get_index_capabilities)) and a key with
-    /// LLM summary permissions.
+    /// [`get_index_capabilities`](Self::get_index_capabilities)) and a read key
+    /// carrying the AI add-on
+    /// (`AuthKeyPermission::READ | AuthKeyPermission::AI`).
     ///
     /// The returned stream yields one
     /// [`Metadata`](types::SummaryStreamEvent::Metadata) event, zero or more
@@ -138,6 +140,16 @@ impl SearchcraftClient {
     /// mid-stream transport failures surface as `Error` events rather than
     /// ending the stream abruptly; errors establishing the connection are
     /// returned from this method instead.
+    ///
+    /// A search with no hits yields a single `Delta` carrying the index's
+    /// empty-state message. A request with a
+    /// [`semantic`](types::SearchQuery::semantic) clause is rejected
+    /// ([`Error::Validation`](crate::Error::Validation)).
+    ///
+    /// The request sends `Accept: text/event-stream`, replacing any `Accept`
+    /// header set on the [`Config`](crate::Config): from engine 0.12.0 a
+    /// summary request that prefers `application/json` gets a single JSON
+    /// document instead of a stream.
     ///
     /// Unlike other requests, the configured timeout bounds only connection
     /// setup, so a slow generation is not cut short.
@@ -191,6 +203,78 @@ impl SearchcraftClient {
         request: &SearchRequest,
     ) -> error::Result<impl Stream<Item = SummaryStreamEvent>> {
         let path = format!("index/{index_name}/search/summary");
+        let response = self
+            .transport
+            .request_stream(Method::POST, &path, Operation::Read, Some(request))
+            .await?;
+
+        Ok(summary_stream(Box::pin(response.bytes_stream())))
+    }
+
+    /// Streams an AI-generated summary of a federation's search results.
+    ///
+    /// Sends a `POST /federation/{federation_name}/search/summary` request
+    /// with the same body as a search, and returns the same stream as
+    /// [`search_summary`](Self::search_summary), which describes the events,
+    /// the `Accept` header, timeouts and cancellation; all of it applies here.
+    /// Added in engine 0.12.0.
+    ///
+    /// The read key must be a federation read key (created with this
+    /// federation's `federation_name`) that also carries the AI add-on
+    /// (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain federation
+    /// read key gets [`Error::Authentication`](crate::Error::Authentication).
+    /// The federation itself needs `ai_enabled` and an `ai.search_summary`
+    /// block (see [`get_federation_capabilities`](Self::get_federation_capabilities));
+    /// its member indices' AI settings are not used. A search with no hits
+    /// yields a single `Delta` carrying the federation's empty-state message,
+    /// and a [`semantic`](types::SearchQuery::semantic) clause is rejected.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// # async fn example() -> searchcraft::error::Result<()> {
+    /// use searchcraft::search::StreamExt;
+    /// use searchcraft::search::query::QueryBuilder;
+    /// use searchcraft::search::types::SummaryStreamEvent;
+    /// use searchcraft::SearchcraftClient;
+    ///
+    /// // A read key created for the "news" federation, with the AI add-on.
+    /// let client = SearchcraftClient::new(
+    ///     "https://my-instance.searchcraft.io",
+    ///     Some("sc-news-read-ai-key"),
+    ///     None::<String>,
+    /// )?;
+    ///
+    /// let request = QueryBuilder::fuzzy().term("election results").build_request();
+    /// let mut stream = client.search_federation_summary("news", &request).await?;
+    ///
+    /// while let Some(event) = stream.next().await {
+    ///     if let SummaryStreamEvent::Delta(d) = event {
+    ///         print!("{}", d.content);
+    ///     }
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
+    /// key is configured,
+    /// [`Error::Authentication`](crate::Error::Authentication) if the key is not
+    /// scoped to the federation or lacks the AI add-on (with auth enabled the
+    /// engine also answers this way for a federation that does not exist), or
+    /// [`Error::Validation`](crate::Error::Validation) if the federation has no
+    /// summary configuration or the request is rejected.
+    ///
+    /// Failures *after* the stream opens are delivered as
+    /// [`SummaryStreamEvent::Error`] items rather than through this `Result`.
+    pub async fn search_federation_summary(
+        &self,
+        federation_name: &str,
+        request: &SearchRequest,
+    ) -> error::Result<impl Stream<Item = SummaryStreamEvent>> {
+        let path = format!("federation/{federation_name}/search/summary");
         let response = self
             .transport
             .request_stream(Method::POST, &path, Operation::Read, Some(request))
@@ -825,6 +909,136 @@ mod tests {
             SummaryStreamEvent::Delta(d) => assert_eq!(d.content, "A laptop."),
             other => panic!("expected delta, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn search_federation_summary_posts_to_the_federation_route() {
+        // fixtures/streaming/parsing.json → OPS-012-federation-summary-request
+        let server = MockServer::start().await;
+
+        let body = "event: metadata\ndata: {\"results_count\":2,\"cached\":false}\n\n\
+                    event: delta\ndata: {\"content\":\"Two reports cover the count.\"}\n\n\
+                    event: done\ndata: {\"results_count\":2}\n\n";
+
+        Mock::given(method("POST"))
+            .and(path("/federation/news/search/summary"))
+            .and(header("Authorization", "test-read-key"))
+            .and(header("Accept", "text/event-stream"))
+            .and(body_json(serde_json::json!({
+                "query": { "fuzzy": { "ctx": "election results" } },
+                "limit": 5,
+                "facets": false
+            })))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "text/event-stream; charset=utf-8")
+                    .set_body_string(body),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let mut request = QueryBuilder::fuzzy()
+            .term("election results")
+            .limit(5)
+            .build_request();
+        request.facets = Some(false);
+
+        let events: Vec<_> = client
+            .search_federation_summary("news", &request)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        assert_eq!(events.len(), 3);
+        match &events[0] {
+            SummaryStreamEvent::Metadata(m) => assert_eq!(m.results_count, 2),
+            other => panic!("expected metadata, got {other:?}"),
+        }
+        match &events[1] {
+            SummaryStreamEvent::Delta(d) => assert_eq!(d.content, "Two reports cover the count."),
+            other => panic!("expected delta, got {other:?}"),
+        }
+        assert!(matches!(events[2], SummaryStreamEvent::Done(_)));
+    }
+
+    #[tokio::test]
+    async fn summaries_ask_only_for_an_event_stream_even_with_a_custom_accept_header() {
+        // SSE-001: a configured `Accept: application/json` must not reach a
+        // summary request, or engine 0.12.0 answers with JSON instead.
+        let server = MockServer::start().await;
+        let body = "event: metadata\ndata: {\"results_count\":0,\"cached\":false}\n\n\
+                    event: done\ndata: {\"results_count\":0}\n\n";
+        for route in [
+            "/index/products/search/summary",
+            "/federation/news/search/summary",
+        ] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "text/event-stream")
+                        .set_body_string(body),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let config = crate::Config::new(&server.uri(), Some("test-read-key"), None::<String>)
+            .unwrap()
+            .with_header("Accept", "application/json");
+        let client = crate::SearchcraftClient::from_config(config).unwrap();
+        let request = QueryBuilder::fuzzy().term("x").build_request();
+
+        let index_events: Vec<_> = client
+            .search_summary("products", &request)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        let federation_events: Vec<_> = client
+            .search_federation_summary("news", &request)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(index_events.len(), 2);
+        assert_eq!(federation_events.len(), 2);
+
+        for received in server.received_requests().await.unwrap() {
+            let accept: Vec<_> = received.headers.get_all("accept").iter().collect();
+            assert_eq!(accept, ["text/event-stream"], "for {}", received.url);
+        }
+    }
+
+    #[tokio::test]
+    async fn search_federation_summary_surfaces_setup_errors() {
+        // Engine 0.12.0 answers a plain federation read key (no AI add-on)
+        // with 401 before the stream opens.
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/federation/news/search/summary"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "status": 401,
+                "data": "your federation request is invalid"
+            })))
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let request = QueryBuilder::fuzzy().term("x").build_request();
+        let err = client
+            .search_federation_summary("news", &request)
+            .await
+            .err()
+            .expect("expected an error");
+        assert!(matches!(
+            err,
+            crate::error::Error::Authentication { status: 401, .. }
+        ));
     }
 
     #[tokio::test]

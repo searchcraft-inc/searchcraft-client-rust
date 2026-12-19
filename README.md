@@ -201,8 +201,9 @@ search.
 
 Engine 0.10.0+ can stream an LLM-generated summary of a query's results over
 Server-Sent Events. Check [`get_index_capabilities`] first — the endpoint
-requires AI features to be enabled on the index and a key with summary
-permissions:
+requires AI features to be enabled on the index and a read key with the AI
+add-on (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain read key
+gets `Error::Authentication`:
 
 ```rust,no_run
 # async fn example() -> Result<(), searchcraft::Error> {
@@ -231,7 +232,36 @@ if capabilities.ai.enabled {
 
 Malformed frames and mid-stream transport failures arrive as `Error` events
 rather than ending the stream. The configured timeout bounds only connection
-setup for this endpoint, so a slow generation is never cut short.
+setup for this endpoint, so a slow generation is never cut short. Summary
+requests always send `Accept: text/event-stream`, even if you configure another
+`Accept` header.
+
+On engine 0.12.0+, `search_federation_summary` summarizes a federation's
+results and returns the same stream. It needs a read key created for that
+federation that also carries the AI add-on, and AI settings (`ai_enabled` and
+`ai.search_summary`) on the federation itself; its member indices' settings are
+not used. `get_federation_capabilities` reports what the federation has
+configured:
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), None::<String>)?;
+use searchcraft::search::query::QueryBuilder;
+use searchcraft::search::types::SummaryStreamEvent;
+use searchcraft::search::StreamExt;
+
+if client.get_federation_capabilities("news").await?.ai.search_summary_configured {
+    let request = QueryBuilder::fuzzy().term("election results").build_request();
+    let mut stream = client.search_federation_summary("news", &request).await?;
+    while let Some(event) = stream.next().await {
+        if let SummaryStreamEvent::Delta(d) = event {
+            print!("{}", d.content);
+        }
+    }
+}
+# Ok(())
+# }
+```
 
 [`get_index_capabilities`]: https://docs.rs/searchcraft/latest/searchcraft/struct.SearchcraftClient.html#method.get_index_capabilities
 
@@ -396,7 +426,7 @@ Writes become searchable once committed, either by the index's
 
 | Module         | Endpoints                                          |
 |----------------|----------------------------------------------------|
-| **Federations**| List (all, by organization), get, create, update, delete, indices, stats |
+| **Federations**| List (all, by organization), get, create, update, delete, indices, stats, capabilities |
 | **Auth keys**  | List (all, by application/organization/federation/index), get, create, update, delete, permission check (self-hosted) |
 | **Capabilities**| Per-index and per-federation AI capability reporting |
 | **Health**     | Health check                                       |

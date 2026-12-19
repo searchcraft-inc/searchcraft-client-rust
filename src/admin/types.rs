@@ -278,6 +278,13 @@ pub struct IndexCapabilities {
     pub ai: AiCapabilities,
 }
 
+/// Response payload from `GET /federation/{federation_name}/capabilities`
+/// (engine 0.12.0+).
+///
+/// The same shape as [`IndexCapabilities`], describing the federation's own
+/// AI settings.
+pub type FederationCapabilities = IndexCapabilities;
+
 /// Document ingestion processing options for an index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IngestionConfig {

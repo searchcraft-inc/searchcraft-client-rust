@@ -12,6 +12,13 @@
 - `AuthKeyPermission` can be combined with raw `permissions` bits
   (`AuthKeyPermission::READ | permissions::READ_ANALYTICS`), and supports `|=`
   with either form.
+- `search_federation_summary`, which streams an AI summary of a federation's
+  results (`POST /federation/{federation}/search/summary`) as the same stream
+  type as `search_summary`, and `get_federation_capabilities`
+  (`GET /federation/{federation}/capabilities`), returning
+  `FederationCapabilities`, the index capabilities shape. Both use the read
+  key, which must be a federation read key; the summary also needs the AI
+  add-on (engine 0.12.0, OPS-012, OPS-033, OPS-041).
 - Engine 0.12.0 search features (OPS-010, OPS-011, QRY-010):
   `SearchQuery::semantic`, `QueryBuilder::semantic()` and
   `QueryMode::Semantic` for `semantic` clauses (natural language; the read key

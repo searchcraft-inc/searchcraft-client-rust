@@ -679,6 +679,41 @@ async fn get_federation_stats_decodes_the_engine_shape() {
 }
 
 #[tokio::test]
+async fn get_federation_capabilities_uses_the_read_key() {
+    // fixtures/requests/federations.json → OPS-033-federation-capabilities
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/federation/news/capabilities"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
+                "ai": {
+                    "enabled": true,
+                    "searchSummaryConfigured": true,
+                    "llmProviderConfigured": true,
+                    "llmModelConfigured": true,
+                    "semanticSearchConfigured": false,
+                    "intentDetectionModelConfigured": false
+                }
+            }))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.get_federation_capabilities("news").await.unwrap();
+    assert!(resp.ai.enabled);
+    assert!(resp.ai.search_summary_configured);
+    assert!(resp.ai.llm_model_configured);
+    assert!(!resp.ai.semantic_search_configured);
+    assert!(!resp.ai.intent_detection_model_configured);
+
+    let received = server.received_requests().await.unwrap();
+    assert!(received[0].body.is_empty(), "no body is sent");
+}
+
+#[tokio::test]
 async fn get_federation_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
