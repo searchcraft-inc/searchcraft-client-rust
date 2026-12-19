@@ -29,6 +29,14 @@
   401. A client configured without an ingest key now gets
   `Error::Configuration` from them.
 
+### Documentation
+
+- `IndexConfig::auto_commit_delay` is documented in seconds, which is how the
+  engine reads it, not milliseconds. The README's `Some(5000)` example, which
+  set an 83-minute delay, is now `Some(5)`.
+- README examples for committing writes, reading and deleting documents,
+  synonyms and stopwords, and creating and revoking auth keys.
+
 ## 0.1.0
 
 Initial release. An async Rust client for the Searchcraft API, targeting
