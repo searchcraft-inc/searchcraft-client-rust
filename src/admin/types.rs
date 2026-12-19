@@ -300,8 +300,9 @@ pub struct IngestionConfig {
 /// defaults; on update, omitted fields are left unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IndexConfig {
-    /// Delay in milliseconds before buffered writes are committed
-    /// automatically.
+    /// Seconds without a write before buffered writes are committed
+    /// automatically. `0` turns auto-commit off, so writes wait for
+    /// [`commit_transaction`](crate::SearchcraftClient::commit_transaction).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_commit_delay: Option<u64>,
     /// Whether to apply language-specific stemming.

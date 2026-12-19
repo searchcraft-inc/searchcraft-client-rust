@@ -1440,6 +1440,28 @@ async fn get_default_stopwords_uses_ingest_key() {
 }
 
 #[tokio::test]
+async fn synonym_and_stopword_reads_require_ingest_key() {
+    // The engine refuses these reads to a search-only key, so a client with
+    // only a read key must fail before sending anything.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let config = Config::new(&server.uri(), Some("test-read-key"), None::<String>).unwrap();
+    let client = SearchcraftClient::from_config(config).unwrap();
+
+    let err = client.get_synonyms("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
+    let err = client.get_stopwords("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
+    let err = client.get_default_stopwords("products").await.unwrap_err();
+    assert!(matches!(err, crate::Error::Configuration(_)), "{err:?}");
+}
+
+#[tokio::test]
 async fn delete_document_by_internal_id_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))

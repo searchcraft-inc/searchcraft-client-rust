@@ -52,9 +52,8 @@
     holding `MODIFY_INDEX` may change AI settings (KEY-011). Before, AI changes
     went with the ingest key, so the engine ignored them on a replace and
     rejected them on an update.
-  - `get_synonyms`, `get_stopwords`, `get_default_stopwords` and
-    `list_federations_by_organization` use the ingest key (the engine requires
-    write permissions for them) instead of the read key.
+  - `list_federations_by_organization` uses the ingest key (the engine
+    requires write permissions for it) instead of the read key.
   - `update_federation` and `delete_federation` use the admin key instead of
     the ingest key.
   - `track_measure_event` and `track_measure_batch` use the read key instead
@@ -81,6 +80,11 @@
 
 ### Fixed
 
+- `get_synonyms`, `get_stopwords` and `get_default_stopwords` now send the
+  ingest key instead of the read key. The engine requires synonym, stopword or
+  document permissions for these reads, so a search-only read key always got a
+  401. A client configured without an ingest key now gets
+  `Error::Configuration` from them.
 - `delete_document` escapes the id (`a b:(c)` is sent as `id:a\ b\:\(c\)`)
   and sends `limit: 10000`. Before, an id with a space or query syntax could
   delete other documents, and only the first 20 copies of a repeated id were
@@ -100,6 +104,14 @@
 - **Breaking:** `delete_document_by_internal_id` failed to decode every engine
   response. It now returns `DocumentDeleteDetail { detail }` instead of
   `String` (OPS-023).
+
+### Documentation
+
+- `IndexConfig::auto_commit_delay` is documented in seconds, which is how the
+  engine reads it, not milliseconds. The README's `Some(5000)` example, which
+  set an 83-minute delay, is now `Some(5)`.
+- README examples for committing writes, reading and deleting documents,
+  synonyms and stopwords, and creating and revoking auth keys.
 
 ## 0.1.0
 

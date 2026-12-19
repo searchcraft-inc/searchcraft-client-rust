@@ -1,8 +1,8 @@
 //! Stopword management endpoints.
 //!
-//! Stopwords are terms the engine ignores at index and query time. Every
-//! method here uses the ingest key: the engine requires write permissions even
-//! to read the lists.
+//! Stopwords are terms the engine ignores at index and query time. Every call
+//! uses the ingest key, reading the lists included: the engine requires
+//! stopword or document permissions for all of them, which a read key lacks.
 
 use reqwest::Method;
 

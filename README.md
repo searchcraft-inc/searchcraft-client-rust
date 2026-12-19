@@ -383,8 +383,9 @@ let config = IndexConfig {
 };
 client.create_index("my-index", &config).await?;
 
-// Update sends only the fields you set, leaving the rest untouched
-let patch = IndexConfig { auto_commit_delay: Some(5000), ..Default::default() };
+// Update sends only the fields you set, leaving the rest untouched.
+// `auto_commit_delay` is in seconds.
+let patch = IndexConfig { auto_commit_delay: Some(5), ..Default::default() };
 client.update_index("my-index", &patch).await?;
 
 // Get index stats
@@ -395,6 +396,11 @@ println!("Documents: {}", stats.document_count);
 ```
 
 ### Document ingestion
+
+Document writes use the ingest key. The engine buffers writes and deletes
+until they are committed. With `auto_commit_delay` above `0`, the buffer is
+committed once that many seconds pass with no further writes. With `0`,
+nothing is committed until you call `commit_transaction`.
 
 ```rust,no_run
 # async fn example() -> Result<(), searchcraft::Error> {
@@ -411,10 +417,134 @@ client.insert_document("products", &doc).await?;
 let docs = vec![doc];
 client.batch_insert_documents("products", &docs).await?;
 
-// Delete by your own `id` field. The id is escaped for you, so spaces or
-// query syntax in it cannot match other documents.
-client.delete_document("products", "doc-1").await?;
+// Commit now rather than waiting for the auto-commit timer. Searches pick up
+// a commit shortly after it returns, not instantly. `rollback_transaction`
+// discards everything since the last commit instead.
+client.commit_transaction("products").await?;
+# Ok(())
+# }
+```
+
+### Reading and deleting documents
+
+`get_document` takes Searchcraft's internal ID, the `document_id` on a search
+hit, not your own `id` field. The delete methods take your `id` values.
+Deleting an ID that does not exist succeeds with `num_removed` of `0`.
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+use searchcraft::search::query::QueryBuilder;
+
+let request = QueryBuilder::exact().field("id", "doc-1").build_request();
+let results = client.search_index::<serde_json::Value>("products", &request).await?;
+if let Some(hit) = results.data.hits.first() {
+    let fetched = client
+        .get_document::<serde_json::Value>("products", &hit.document_id)
+        .await?;
+    println!("{}", fetched.doc["title"]);
+}
+
+// Delete one document, or several, by your `id` field. Each id is escaped
+// for you, so spaces or query syntax in it cannot match other documents.
+let deleted = client.delete_document("products", "doc-1").await?;
+println!("Removed {}", deleted.num_removed);
 client.batch_delete_documents("products", &["doc-2", "doc-3"]).await?;
+
+// Remove every document, keeping the index and its schema
+client.delete_all_documents("products").await?;
+
+// Deletes are buffered like writes
+client.commit_transaction("products").await?;
+# Ok(())
+# }
+```
+
+### Synonyms and stopwords
+
+Every synonym and stopword call uses the ingest key, reads included, because
+the engine refuses them to a search-only key. Each synonym entry has the form `"synonym:original-term"`, and either side
+can list several comma-separated terms with no spaces. Synonyms apply only to
+fuzzy queries.
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+// A fuzzy search for "nyc" or "ny" now also matches "new york"
+client.add_synonyms("products", &["nyc,ny:new york", "notebook:laptop"]).await?;
+
+// Returns a map from each synonym to the terms it matches
+let synonyms = client.get_synonyms("products").await?;
+println!("{:?}", synonyms.get("nyc"));
+
+// Delete by synonym, not by the full entry
+client.delete_synonyms("products", &["notebook"]).await?;
+# Ok(())
+# }
+```
+
+Stopwords are stripped only from indexes with `exclude_stop_words` enabled.
+Each language has a built-in list; the methods below manage your own additions
+to it.
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+client.add_stopwords("products", &["acme", "inc"]).await?;
+
+let built_in = client.get_default_stopwords("products").await?;
+let current = client.get_stopwords("products").await?;
+println!("{} built-in, {} in use", built_in.len(), current.len());
+
+client.delete_stopwords("products", &["inc"]).await?;
+# Ok(())
+# }
+```
+
+### Auth keys
+
+Creating and managing keys needs an admin key, set with
+`Config::with_admin_key`. Keep admin and ingest keys on the server, and give
+browsers read keys only.
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+use searchcraft::admin::types::{AuthKeyPermission, CreateAuthKeyRequest};
+use searchcraft::{Config, SearchcraftClient};
+
+// `Config::new` needs a read or ingest key even when only the admin key is used
+let config = Config::new(
+    "https://my-instance.searchcraft.io",
+    Some("read-key"),
+    None::<String>,
+)?
+.with_admin_key("admin-key");
+let client = SearchcraftClient::from_config(config)?;
+
+// A read key limited to one index, safe to ship in front-end code
+let read = CreateAuthKeyRequest::new("storefront", AuthKeyPermission::READ, ["products"]);
+let read_key = client.create_auth_key(&read).await?;
+println!("read key: {}", read_key.token);
+
+// An ingest key for a back-end importer: search plus document, synonym and
+// stopword writes
+let ingest = CreateAuthKeyRequest::new("importer", AuthKeyPermission::INGEST, ["products"]);
+let ingest_key = client.create_auth_key(&ingest).await?;
+
+// Add-ons combine with `|`. This read key can also request AI summaries.
+let ai_read = CreateAuthKeyRequest::new(
+    "storefront-ai",
+    AuthKeyPermission::READ | AuthKeyPermission::AI,
+    ["products"],
+);
+client.create_auth_key(&ai_read).await?;
+
+// Every key that can reach an index
+let keys = client.list_index_auth_keys("products").await?;
+println!("{} keys", keys.len());
+
+// Revoke a key
+client.delete_auth_key(&ingest_key.token).await?;
 # Ok(())
 # }
 ```

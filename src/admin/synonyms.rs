@@ -1,7 +1,7 @@
 //! Synonym management endpoints.
 //!
-//! Every method here uses the ingest key: the engine requires write
-//! permissions even to read the synonym map.
+//! Every call uses the ingest key, reading the map included: the engine
+//! requires synonym permissions for all of them, which a read key lacks.
 
 use reqwest::Method;
 
