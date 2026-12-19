@@ -310,24 +310,72 @@ async fn insert_document_sends_array_body() {
     assert_eq!(resp, "ok");
 }
 
-#[tokio::test]
-async fn delete_document_sends_query_body() {
-    let server = MockServer::start().await;
+/// Mounts a delete-by-query mock that expects `body` with the ingest key and
+/// answers with `num_removed`.
+async fn mount_delete_by_query(server: &MockServer, body: serde_json::Value, num_removed: u64) {
     Mock::given(method("DELETE"))
         .and(path("/index/products/documents/query"))
         .and(header("Authorization", "test-ingest-key"))
+        .and(body_json(body))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
-                "detail": "deleted", "num_removed": 1
+                "num_removed": num_removed, "detail": "documents deleted."
             }))),
         )
         .expect(1)
-        .mount(&server)
+        .mount(server)
         .await;
+}
+
+#[tokio::test]
+async fn delete_document_sends_an_exact_id_query_with_the_page_limit() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-string
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": { "exact": { "ctx": "id:SKU-1" } }, "limit": 10000 }),
+        1,
+    )
+    .await;
 
     let client = test_client(&server.uri());
-    let resp = client.delete_document("products", "doc-1").await.unwrap();
+    let resp = client.delete_document("products", "SKU-1").await.unwrap();
     assert_eq!(resp.num_removed, 1);
+    assert_eq!(resp.detail, "documents deleted.");
+}
+
+#[tokio::test]
+async fn delete_document_writes_numeric_ids_as_digits() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-number
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": { "exact": { "ctx": "id:42" } }, "limit": 10000 }),
+        1,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    client.delete_document("products", "42").await.unwrap();
+}
+
+#[tokio::test]
+async fn delete_document_escapes_query_syntax_in_the_id() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-with-query-syntax
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({
+            "query": { "exact": { "ctx": r"id:a\ b\:\(c\)" } },
+            "limit": 10000
+        }),
+        0,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.delete_document("products", "a b:(c)").await.unwrap();
+    assert_eq!(resp.num_removed, 0);
 }
 
 #[tokio::test]
@@ -361,27 +409,88 @@ async fn batch_insert_documents_sends_array_body() {
 }
 
 #[tokio::test]
-async fn batch_delete_documents_sends_id_body() {
+async fn batch_delete_documents_sends_one_should_clause_per_id() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-ids
     let server = MockServer::start().await;
-    Mock::given(method("DELETE"))
-        .and(path("/index/products/documents"))
-        .and(header("Authorization", "test-ingest-key"))
-        .and(body_json(serde_json::json!({ "id": ["doc-1", "doc-2"] })))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
-                "detail": "deleted", "num_removed": 2
-            }))),
-        )
-        .expect(1)
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({
+            "query": [
+                { "occur": "should", "exact": { "ctx": "id:SKU-1" } },
+                { "occur": "should", "exact": { "ctx": r"id:SKU\ 2" } },
+                { "occur": "should", "exact": { "ctx": "id:3" } }
+            ],
+            "limit": 10000
+        }),
+        3,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let ids = [
+        serde_json::json!("SKU-1"),
+        serde_json::json!("SKU 2"),
+        serde_json::json!(3),
+    ];
+    let resp = client
+        .batch_delete_documents("products", &ids)
+        .await
+        .unwrap();
+    assert_eq!(resp.num_removed, 3);
+    assert_eq!(resp.detail, "documents deleted.");
+}
+
+#[tokio::test]
+async fn batch_delete_documents_splits_more_than_a_thousand_ids() {
+    let server = MockServer::start().await;
+    let clauses = |range: std::ops::Range<u32>| -> Vec<serde_json::Value> {
+        range
+            .map(
+                |n| serde_json::json!({ "occur": "should", "exact": { "ctx": format!("id:{n}") } }),
+            )
+            .collect()
+    };
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": clauses(0..1000), "limit": 10000 }),
+        1000,
+    )
+    .await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": clauses(1000..1001), "limit": 10000 }),
+        1,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let ids: Vec<u32> = (0..1001).collect();
+    let resp = client
+        .batch_delete_documents("products", &ids)
+        .await
+        .unwrap();
+    assert_eq!(resp.num_removed, 1001);
+}
+
+#[tokio::test]
+async fn batch_delete_documents_rejects_ids_that_cannot_be_written_as_text() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
         .mount(&server)
         .await;
 
     let client = test_client(&server.uri());
-    let resp = client
-        .batch_delete_documents("products", &["doc-1", "doc-2"])
+    let ids = [serde_json::json!("SKU-1"), serde_json::Value::Null];
+    let err = client
+        .batch_delete_documents("products", &ids)
         .await
-        .unwrap();
-    assert_eq!(resp.num_removed, 2);
+        .unwrap_err();
+    assert!(
+        matches!(&err, crate::Error::Validation { field: Some(f), .. } if f == "document_ids"),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]

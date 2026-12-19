@@ -315,9 +315,17 @@ client.insert_document("products", &doc).await?;
 // Batch insert
 let docs = vec![doc];
 client.batch_insert_documents("products", &docs).await?;
+
+// Delete by your own `id` field. The id is escaped for you, so spaces or
+// query syntax in it cannot match other documents.
+client.delete_document("products", "doc-1").await?;
+client.batch_delete_documents("products", &["doc-2", "doc-3"]).await?;
 # Ok(())
 # }
 ```
+
+Writes become searchable once committed, either by the index's
+`auto_commit_delay` or by `commit_transaction`.
 
 ### Additional APIs
 

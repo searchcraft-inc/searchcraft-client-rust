@@ -12,6 +12,10 @@
 - `AuthKeyPermission` can be combined with raw `permissions` bits
   (`AuthKeyPermission::READ | permissions::READ_ANALYTICS`), and supports `|=`
   with either form.
+- `search::query::escape`, which backslash-escapes the characters the query
+  language reserves so a value from user input matches literally (QRY-020).
+  The `term`, `field` and `field_in` builder steps point to it; they still
+  insert values as given.
 
 ### Removed
 
@@ -20,6 +24,20 @@
   Searchcraft API, so the client no longer exposes them. Omitting them leaves
   the engine's defaults in place, and existing indexes are unaffected. Configs
   that still contain these keys continue to deserialize.
+
+### Fixed
+
+- `delete_document` escapes the id (`a b:(c)` is sent as `id:a\ b\:\(c\)`)
+  and sends `limit: 10000`. Before, an id with a space or query syntax could
+  delete other documents, and only the first 20 copies of a repeated id were
+  removed (OPS-021).
+- `batch_delete_documents` now deletes by query, with one escaped `should`
+  clause per id, `limit: 10000`, and at most 1,000 ids per request (more are
+  split across requests and their `num_removed` added up). It used the
+  field-match route, which compares the raw value with the indexed terms, so
+  on an ordinary text `id` field ids such as `SKU-1` matched nothing and the
+  call reported `num_removed: 0` (OPS-021). Ids must be strings, numbers or
+  booleans; anything else is a `Validation` error before sending.
 
 ## 0.1.0
 

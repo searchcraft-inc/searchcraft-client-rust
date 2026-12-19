@@ -31,6 +31,45 @@ use std::fmt::Write;
 use super::types::{OccurMode, QueryMode, QueryPayload, SearchQuery, SearchRequest};
 use crate::types::SortDirection;
 
+/// Characters the query language reserves, as listed on the Search page.
+const RESERVED: [char; 17] = [
+    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', ' ',
+];
+
+/// Escapes a value so the engine reads it literally inside a query string.
+///
+/// Prefixes each character the query language reserves with a backslash:
+/// `+`, `,`, `^`, `` ` ``, `:`, `{`, `}`, `"`, `[`, `]`, `(`, `)`, `~`, `!`,
+/// `\`, `*` and space. Everything else, `-` and `.` included, is left as is.
+///
+/// The [`QueryBuilder`] steps never escape on their own, because callers pass
+/// query syntax through them (`field("category", "/fiction/*")`). Run values
+/// that come from user input through this function first.
+///
+/// ```
+/// use searchcraft::search::query::{escape, QueryBuilder};
+///
+/// assert_eq!(escape("a b:(c)"), r"a\ b\:\(c\)");
+///
+/// let user_input = "C++ (2nd ed.)";
+/// let query = QueryBuilder::exact().field("title", escape(user_input)).build();
+/// assert_eq!(
+///     serde_json::to_value(&query).unwrap(),
+///     serde_json::json!({ "exact": { "ctx": r"title:C\+\+\ \(2nd\ ed.\)" } })
+/// );
+/// ```
+#[must_use]
+pub fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        if RESERVED.contains(&c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// An immutable, chainable builder for constructing Searchcraft search queries.
 ///
 /// Each method returns a new `QueryBuilder` instance, leaving the original
@@ -84,6 +123,9 @@ impl QueryBuilder {
     }
 
     /// Add a search term.
+    ///
+    /// The term is inserted as given, so query syntax in it takes effect. Pass
+    /// text from user input through [`escape`] first.
     #[must_use]
     pub fn term(mut self, term: impl Into<String>) -> Self {
         self.parts.push(term.into());
@@ -91,6 +133,9 @@ impl QueryBuilder {
     }
 
     /// Add a `field:value` query.
+    ///
+    /// The value is inserted as given; pass values from user input through
+    /// [`escape`] first.
     #[must_use]
     pub fn field(mut self, field: &str, value: impl std::fmt::Display) -> Self {
         self.parts.push(format!("{field}:{value}"));
@@ -98,6 +143,9 @@ impl QueryBuilder {
     }
 
     /// Add a `field:IN [v1 v2 ...]` query.
+    ///
+    /// The values are inserted as given; pass values from user input through
+    /// [`escape`] first.
     #[must_use]
     pub fn field_in<V: std::fmt::Display>(mut self, field: &str, values: &[V]) -> Self {
         let vals: Vec<String> = values.iter().map(ToString::to_string).collect();
@@ -376,6 +424,23 @@ mod tests {
         assert_eq!(json["offset"], 20);
         assert_eq!(json["order_by"], "price");
         assert_eq!(json["sort"], "asc");
+    }
+
+    #[test]
+    fn escape_backslashes_every_reserved_character() {
+        // fixtures/query-builder/build.json → QRY-020-escape
+        assert_eq!(
+            escape(r#"C++ (2nd ed.): "Tips" ~ * !"#),
+            r#"C\+\+\ \(2nd\ ed.\)\:\ \"Tips\"\ \~\ \*\ \!"#
+        );
+        assert_eq!(escape(r"a,b^c`d{e}f[g]h\i"), r"a\,b\^c\`d\{e\}f\[g\]h\\i");
+    }
+
+    #[test]
+    fn escape_leaves_plain_values_unchanged() {
+        // fixtures/query-builder/build.json → QRY-020-escape-plain
+        assert_eq!(escape("dark-fantasy_2024"), "dark-fantasy_2024");
+        assert_eq!(escape("SKU-1"), "SKU-1");
     }
 
     #[test]
