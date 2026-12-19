@@ -179,8 +179,11 @@ impl SearchcraftClient {
     ///
     /// Sends `PUT /index/{index_name}`. Unlike
     /// [`update_index`](Self::update_index) this is a whole-schema replacement,
-    /// so anything absent from `config` reverts to its default. An invalid
-    /// config is rejected and leaves the index as it was (engine 0.12.0+).
+    /// so anything absent from `config` reverts to its default, and it
+    /// **deletes every document in the index**: re-ingest them afterwards. Use
+    /// [`update_index`](Self::update_index) for changes that keep the
+    /// documents. An invalid config is rejected and leaves the index as it was
+    /// (engine 0.12.0+).
     ///
     /// The key depends on the AI settings:
     ///
