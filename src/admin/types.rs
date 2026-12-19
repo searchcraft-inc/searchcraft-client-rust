@@ -417,27 +417,11 @@ impl FederationRequest {
     }
 }
 
-/// Statistics for a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationStats {
-    /// Name of the federation these stats describe.
-    pub federation_name: String,
-    /// Total documents across every federated index.
-    pub num_docs: u64,
-    /// Per-index breakdown.
-    pub indices: Vec<FederationIndexStats>,
-}
-
-/// Per-index statistics within a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationIndexStats {
-    /// Name of the index.
-    pub index_name: String,
-    /// Documents held by this index.
-    pub num_docs: u64,
-    /// Disk usage in bytes.
-    pub space_usage: u64,
-}
+/// Response from `GET /federation/{federation_name}/stats`.
+///
+/// The same shape as [`AllIndexStatsResponse`], counting only the
+/// federation's member indices.
+pub type FederationStats = AllIndexStatsResponse;
 
 /// Response from document delete operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -446,6 +430,15 @@ pub struct DocumentDeleteResponse {
     pub detail: String,
     /// Number of documents removed.
     pub num_removed: u64,
+}
+
+/// Response from
+/// [`delete_document_by_internal_id`](crate::SearchcraftClient::delete_document_by_internal_id),
+/// which reports no count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDeleteDetail {
+    /// Human-readable description of what was deleted.
+    pub detail: String,
 }
 
 /// Individual permission bits an authentication key can carry.

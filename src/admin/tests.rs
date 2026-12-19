@@ -579,16 +579,20 @@ async fn list_federations_sends_correct_request() {
 }
 
 #[tokio::test]
-async fn get_federation_stats_sends_correct_request() {
+async fn get_federation_stats_decodes_the_engine_shape() {
+    // fixtures/requests/federations.json → OPS-040-stats
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .and(path("/federation/global/stats"))
+        .and(path("/federation/news/stats"))
         .and(header("Authorization", "test-read-key"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
-                "federation_name": "global",
-                "num_docs": 100,
-                "indices": [{"index_name": "products", "num_docs": 100, "space_usage": 1024}]
+                "index_count": 2,
+                "total_document_count": 30,
+                "indices": [
+                    { "articles": { "document_count": 20 } },
+                    { "videos": { "document_count": 10 } }
+                ]
             }))),
         )
         .expect(1)
@@ -596,9 +600,12 @@ async fn get_federation_stats_sends_correct_request() {
         .await;
 
     let client = test_client(&server.uri());
-    let resp = client.get_federation_stats("global").await.unwrap();
-    assert_eq!(resp.num_docs, 100);
-    assert_eq!(resp.indices.len(), 1);
+    let resp = client.get_federation_stats("news").await.unwrap();
+    assert_eq!(resp.index_count, 2);
+    assert_eq!(resp.total_document_count, 30);
+    assert_eq!(resp.indices.len(), 2);
+    assert_eq!(resp.indices[0]["articles"].document_count, 20);
+    assert_eq!(resp.indices[1]["videos"].document_count, 10);
 }
 
 #[tokio::test]
@@ -1331,21 +1338,27 @@ async fn get_default_stopwords_sends_correct_request() {
 async fn delete_document_by_internal_id_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
-        .and(path("/index/products/documents/12345"))
+        .and(path("/index/products/documents/17"))
         .and(header("Authorization", "test-ingest-key"))
         .respond_with(
-            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!("deleted"))),
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
+                "detail": "document deleted."
+            }))),
         )
         .expect(1)
         .mount(&server)
         .await;
 
+    // fixtures/requests/documents.json → OPS-023-delete-by-internal-id
     let client = test_client(&server.uri());
     let resp = client
-        .delete_document_by_internal_id("products", "12345")
+        .delete_document_by_internal_id("products", "17")
         .await
         .unwrap();
-    assert_eq!(resp, "deleted");
+    assert_eq!(resp.detail, "document deleted.");
+
+    let received = server.received_requests().await.unwrap();
+    assert!(received[0].body.is_empty(), "no body is sent");
 }
 
 #[tokio::test]

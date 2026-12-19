@@ -38,6 +38,14 @@
   on an ordinary text `id` field ids such as `SKU-1` matched nothing and the
   call reported `num_removed: 0` (OPS-021). Ids must be strings, numbers or
   booleans; anything else is a `Validation` error before sending.
+- **Breaking:** `get_federation_stats` failed to decode every engine
+  response. `FederationStats` is now the engine's shape, the same as
+  `AllIndexStatsResponse` (`index_count`, `total_document_count`, and
+  `indices` as one `{ name: { document_count } }` object per index), and
+  `FederationIndexStats` is removed (OPS-040).
+- **Breaking:** `delete_document_by_internal_id` failed to decode every engine
+  response. It now returns `DocumentDeleteDetail { detail }` instead of
+  `String` (OPS-023).
 
 ## 0.1.0
 

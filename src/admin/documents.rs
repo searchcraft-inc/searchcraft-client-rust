@@ -16,7 +16,7 @@ use crate::error;
 use crate::search::query::escape;
 use crate::search::types::{OccurMode, QueryPayload, SearchHit, SearchQuery};
 
-use super::types::DocumentDeleteResponse;
+use super::types::{DocumentDeleteDetail, DocumentDeleteResponse};
 
 /// `limit` sent with every delete by your own id. The engine deletes only the
 /// first `limit` matches of a query; 10,000 is the page size it uses itself
@@ -213,7 +213,7 @@ impl SearchcraftClient {
         &self,
         index_name: &str,
         internal_id: &str,
-    ) -> error::Result<String> {
+    ) -> error::Result<DocumentDeleteDetail> {
         let path = format!("index/{index_name}/documents/{internal_id}");
         self.transport
             .request_data(Method::DELETE, &path, Operation::Write, None::<&()>)

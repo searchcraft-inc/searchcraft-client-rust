@@ -141,8 +141,7 @@ impl SearchcraftClient {
             .await
     }
 
-    /// Gets document counts and disk usage for a federation, broken down by
-    /// index.
+    /// Gets document counts for a federation, in total and per member index.
     ///
     /// `GET /federation/{federation_name}/stats`
     ///
