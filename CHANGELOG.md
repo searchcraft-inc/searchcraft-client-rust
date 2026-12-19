@@ -12,6 +12,20 @@
 - `AuthKeyPermission` can be combined with raw `permissions` bits
   (`AuthKeyPermission::READ | permissions::READ_ANALYTICS`), and supports `|=`
   with either form.
+- Engine 0.12.0 search features (OPS-010, OPS-011, QRY-010):
+  `SearchQuery::semantic`, `QueryBuilder::semantic()` and
+  `QueryMode::Semantic` for `semantic` clauses (natural language; the read key
+  needs the AI add-on); `SearchRequest::facets` and
+  `SearchRequest::facet_depth`; and `SearchResponseData::semantic`, a
+  `SemanticInfo` with `original_query`, `detected_intent`, `bm25_keywords` and
+  `intent_cached`, present when the request had a semantic clause.
+- `AiCapabilities::semantic_search_configured` and
+  `AiCapabilities::intent_detection_model_configured` (`false` when an older
+  engine does not report them), and `AiConfig::intent_detection_model`
+  (OPS-032, OPS-033).
+- `Federation` and `FederationRequest` gain the federation's own `ai_enabled`
+  and `ai` (engine 0.12.0), omitted when unset. `update_federation` keeps the
+  stored values when they are left unset (OPS-040).
 - `search::query::escape`, which backslash-escapes the characters the query
   language reserves so a value from user input matches literally (QRY-020).
   The `term`, `field` and `field_in` builder steps point to it; they still
@@ -19,6 +33,7 @@
 
 ### Changed
 
+- The client targets Searchcraft engine **0.12.0** (was 0.11.0).
 - **Breaking:** key slots follow what engine 0.12.0 requires for each route
   (KEY-010). A call whose slot is empty returns `Error::Configuration` without
   sending anything; there is no fallback to another key (KEY-002, KEY-003).
@@ -40,6 +55,14 @@
   - `health_check` and `get_measure_status` are public: they send the read key
     when configured and no `Authorization` header otherwise, instead of
     failing when no read key is configured.
+- **Breaking:** new public fields on `SearchRequest` (`facets`,
+  `facet_depth`), `SearchQuery` (`semantic`), `SearchResponseData`
+  (`semantic`), `AiCapabilities` (two flags), `AiConfig`
+  (`intent_detection_model`) and `Federation` and `FederationRequest` (`ai`,
+  `ai_enabled`), and the `QueryMode::Semantic` variant. Code that builds these
+  types with a struct literal must set the new fields (`None` or `false`), or
+  use the constructors and `..Default::default()` where available; an
+  exhaustive `match` on `QueryMode` needs the new arm.
 
 ### Removed
 

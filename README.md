@@ -33,7 +33,8 @@ An async Rust client library for the <a href="https://searchcraft.io">Searchcraf
 
 - Fully typed, async API built on [`reqwest`](https://docs.rs/reqwest).
 - Composable, immutable query builder.
-- Support for all Searchcraft query kinds (fuzzy, exact, dynamic, term, more-like-this).
+- Support for all Searchcraft query kinds (fuzzy, exact, dynamic, semantic,
+  term, more-like-this).
 - Full index, document, federation, synonym, and stopword management.
 - Streaming AI search summaries over Server-Sent Events.
 - Analytics via the Measure API, including the dashboard reports.
@@ -133,10 +134,68 @@ let results = client.search_federation::<serde_json::Value>("global", &request).
 # }
 ```
 
-The `QueryBuilder` supports fuzzy, exact, and dynamic query modes, field queries,
-range queries, comparisons, boolean composition (`and`/`or`/`not`), grouping,
-pagination (`limit`/`offset`), and sorting (`order_by`). `limit` is capped at 200
-and is checked client-side before the request is sent.
+The `QueryBuilder` supports fuzzy, exact, dynamic and semantic query modes, field
+queries, range queries, comparisons, boolean composition (`and`/`or`/`not`),
+grouping, pagination (`limit`/`offset`), and sorting (`order_by`). The engine
+reduces a `limit` above its configured maximum rather than rejecting it.
+
+Builder steps insert values as given, so query syntax in them takes effect. Run
+text from user input through `searchcraft::search::query::escape` first:
+
+```rust
+use searchcraft::search::query::{escape, QueryBuilder};
+
+let user_input = "C++ (2nd ed.)";
+let request = QueryBuilder::exact()
+    .field("title", escape(user_input))
+    .build_request();
+```
+
+Options the builder does not set can be set on the request it returns. On
+engine 0.12.0+, `facets: Some(false)` skips facet counting and `facet_depth:
+Some(1)` returns top-level facet counts without children:
+
+```rust
+use searchcraft::search::query::QueryBuilder;
+
+let mut request = QueryBuilder::fuzzy().term("dragon").build_request();
+request.facet_depth = Some(1);
+```
+
+### Semantic search
+
+Engine 0.12.0+ can search by meaning: a `semantic` clause carries natural
+language, which the engine turns into keyword searches with the index's intent
+detection model. It needs a read key with the AI add-on
+(`AuthKeyPermission::READ | AuthKeyPermission::AI`; a plain read key gets
+`Error::Authentication`), and `ai_enabled` plus an `ai.intent_detection_model`
+on the index (`get_index_capabilities` reports it as
+`ai.semantic_search_configured`). The response carries a `semantic` block
+describing what the engine did:
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), None::<String>)?;
+use searchcraft::search::query::QueryBuilder;
+
+let request = QueryBuilder::semantic()
+    .term("movies about a man who loses his memory")
+    .limit(10)
+    .build_request();
+
+let response = client.search_index::<serde_json::Value>("movies", &request).await?;
+if let Some(semantic) = &response.data.semantic {
+    println!("intent: {}", semantic.detected_intent);
+    println!("keywords: {:?}", semantic.bm25_keywords);
+}
+# Ok(())
+# }
+```
+
+A request may hold one semantic clause, combined with other clauses (it cannot
+be `mustnot`). Summaries reject it. If the LLM provider fails, the engine
+answers 502 (`Error::Api`, retryable) rather than falling back to a keyword
+search.
 
 ### AI search summaries
 
@@ -339,16 +398,15 @@ Writes become searchable once committed, either by the index's
 |----------------|----------------------------------------------------|
 | **Federations**| List (all, by organization), get, create, update, delete, indices, stats |
 | **Auth keys**  | List (all, by application/organization/federation/index), get, create, update, delete, permission check (self-hosted) |
-| **Capabilities**| Per-index AI capability reporting                 |
+| **Capabilities**| Per-index and per-federation AI capability reporting |
 | **Health**     | Health check                                       |
 | **Stopwords**  | Get, get defaults, add, remove, clear              |
 | **Synonyms**   | Get, add, remove, clear                            |
 | **Transactions**| Commit, rollback index transactions               |
 | **Measure**    | Status, send events, dashboard summary/conversion/usage |
 
-This crate targets Searchcraft engine **0.11.0**. Every endpoint the engine
-exposes at that version is covered, except `POST /index/:index/hint`, which is
-marked work-in-progress server-side.
+This crate targets Searchcraft engine **0.12.0** and covers the endpoints its
+public documentation describes.
 
 ## Configuration
 

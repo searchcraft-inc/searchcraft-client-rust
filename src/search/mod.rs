@@ -473,6 +473,214 @@ mod tests {
         assert_eq!(response.data.count, 0);
     }
 
+    // ── Engine 0.12.0 search options ─────────────────────────────────
+
+    #[tokio::test]
+    async fn facets_false_is_sent_and_a_response_without_facets_decodes() {
+        // fixtures/requests/search.json → OPS-010-facets-false
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/index/products/search"))
+            .and(header("Authorization", "test-read-key"))
+            .and(body_json(serde_json::json!({
+                "query": { "exact": { "ctx": "category:/fantasy" } },
+                "limit": 1,
+                "facets": false
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": 200,
+                "data": { "hits": [], "count": 7, "time_taken": 0.0004 }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let mut request = QueryBuilder::exact()
+            .field("category", "/fantasy")
+            .limit(1)
+            .build_request();
+        request.facets = Some(false);
+
+        let response = client
+            .search_index::<serde_json::Value>("products", &request)
+            .await
+            .unwrap();
+        assert_eq!(response.data.count, 7);
+        assert!(response.data.facets.is_none());
+    }
+
+    #[tokio::test]
+    async fn facet_depth_is_sent_and_facets_without_children_decode() {
+        // fixtures/requests/search.json → OPS-010-facet-depth
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/federation/news/search"))
+            .and(header("Authorization", "test-read-key"))
+            .and(body_json(serde_json::json!({
+                "query": { "fuzzy": { "ctx": "human" } },
+                "facet_depth": 1
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": 200,
+                "data": {
+                    "hits": [],
+                    "count": 15,
+                    "time_taken": 0.002,
+                    "facets": [{
+                        "category": [
+                            { "path": "/fantasy", "count": 7 },
+                            { "path": "/mystery", "count": 8 }
+                        ]
+                    }]
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let mut request = QueryBuilder::fuzzy().term("human").build_request();
+        request.facet_depth = Some(1);
+
+        let response = client
+            .search_federation::<serde_json::Value>("news", &request)
+            .await
+            .unwrap();
+        let facets = response.data.facets.expect("facets present");
+        let category = &facets[0]["category"];
+        assert_eq!(category.len(), 2);
+        assert_eq!(category[1].path, "/mystery");
+        assert!(category.iter().all(|f| f.children.is_none()));
+    }
+
+    #[tokio::test]
+    async fn unsupported_facet_depth_is_sent_unchecked() {
+        // fixtures/requests/search.json → OPS-010-facet-depth-unsupported
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/index/products/search"))
+            .and(body_json(serde_json::json!({
+                "query": { "fuzzy": { "ctx": "human" } },
+                "facet_depth": 2
+            })))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "status": 400,
+                "data": "facet_depth 2 is not supported"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let mut request = QueryBuilder::fuzzy().term("human").build_request();
+        request.facet_depth = Some(2);
+
+        let err = client
+            .search_index::<serde_json::Value>("products", &request)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, crate::error::Error::Validation { .. }));
+        assert_eq!(err.status(), Some(400));
+    }
+
+    #[tokio::test]
+    async fn semantic_search_sends_the_clause_and_decodes_the_semantic_block() {
+        // fixtures/requests/search.json → OPS-011-semantic
+        use crate::search::types::{OccurMode, SearchQuery};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/index/movies/search"))
+            .and(header("Authorization", "test-read-key"))
+            .and(body_json(serde_json::json!({
+                "query": [
+                    { "semantic": { "ctx": "movies about a man who loses his memory" } },
+                    { "occur": "must", "exact": { "ctx": "category:/movies" } }
+                ],
+                "limit": 10
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "status": 200,
+                "data": {
+                    "hits": [{
+                        "doc": { "id": "77", "title": "Memento" },
+                        "document_id": "9581601997514028734",
+                        "score": 14.82,
+                        "source_index": "movies"
+                    }],
+                    "count": 37,
+                    "time_taken": 0.214,
+                    "semantic": {
+                        "original_query": "movies about a man who loses his memory",
+                        "detected_intent": "The user wants films whose protagonist has amnesia.",
+                        "bm25_keywords": ["Memento", "The Bourne Identity"],
+                        "intent_cached": false
+                    }
+                }
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let mut request = QueryBuilder::semantic()
+            .term("movies about a man who loses his memory")
+            .limit(10)
+            .build_request();
+        request.query = vec![
+            SearchQuery::semantic("movies about a man who loses his memory"),
+            SearchQuery::exact("category:/movies").with_occur(OccurMode::Must),
+        ]
+        .into();
+
+        let response = client
+            .search_index::<serde_json::Value>("movies", &request)
+            .await
+            .unwrap();
+        assert_eq!(response.data.count, 37);
+        let semantic = response.data.semantic.expect("semantic present");
+        assert_eq!(semantic.bm25_keywords, ["Memento", "The Bourne Identity"]);
+    }
+
+    #[tokio::test]
+    async fn semantic_provider_failure_is_a_retryable_api_error() {
+        // fixtures/requests/search.json → OPS-011-semantic-provider-failure
+        let server = MockServer::start().await;
+        let message =
+            "Semantic search failed: the LLM provider could not complete intent detection (timeout)";
+        Mock::given(method("POST"))
+            .and(path("/index/movies/search"))
+            .respond_with(
+                ResponseTemplate::new(502)
+                    .set_body_json(serde_json::json!({ "status": 502, "data": message })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = test_client(&server.uri());
+        let request = QueryBuilder::semantic()
+            .term("tom hanks movies")
+            .build_request();
+        let err = client
+            .search_index::<serde_json::Value>("movies", &request)
+            .await
+            .unwrap_err();
+        match &err {
+            crate::error::Error::Api {
+                status,
+                message: got,
+                ..
+            } => {
+                assert_eq!(*status, 502);
+                assert_eq!(got, message);
+            }
+            other => panic!("expected an api error, got {other:?}"),
+        }
+        assert!(err.is_retryable());
+    }
+
     // ── Summary streaming ────────────────────────────────────────────
 
     /// Feeds fixed chunks through the summary decoder.

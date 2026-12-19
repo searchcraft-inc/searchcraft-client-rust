@@ -115,6 +115,30 @@ impl QueryBuilder {
         Self::new(QueryMode::Dynamic)
     }
 
+    /// Create a semantic query builder (engine 0.12.0+).
+    ///
+    /// A semantic clause carries natural language, not query syntax, so only
+    /// [`term`](Self::term) is meaningful in this mode; the builder does not
+    /// stop you from adding other steps. See [`SearchQuery::semantic`] for the
+    /// key and index configuration it needs.
+    ///
+    /// ```
+    /// use searchcraft::search::query::QueryBuilder;
+    ///
+    /// let request = QueryBuilder::semantic()
+    ///     .term("movies about a man who loses his memory")
+    ///     .build_request();
+    /// assert_eq!(
+    ///     serde_json::to_value(&request).unwrap(),
+    ///     serde_json::json!({
+    ///         "query": { "semantic": { "ctx": "movies about a man who loses his memory" } }
+    ///     })
+    /// );
+    /// ```
+    pub fn semantic() -> Self {
+        Self::new(QueryMode::Semantic)
+    }
+
     /// Set the occur mode for boolean composition.
     #[must_use]
     pub fn occur(mut self, occur: OccurMode) -> Self {
@@ -239,6 +263,7 @@ impl QueryBuilder {
             QueryMode::Fuzzy => SearchQuery::fuzzy(ctx),
             QueryMode::Exact => SearchQuery::exact(ctx),
             QueryMode::Dynamic => SearchQuery::dynamic(ctx),
+            QueryMode::Semantic => SearchQuery::semantic(ctx),
         };
         if let Some(occur) = self.occur {
             q = q.with_occur(occur);
@@ -249,8 +274,8 @@ impl QueryBuilder {
     /// Build a complete [`SearchRequest`] from this builder.
     ///
     /// Request options the builder does not cover — `time_decay_field`,
-    /// `index_weighting`, `minimum_number_should_match` — can be set on the
-    /// returned value.
+    /// `index_weighting`, `minimum_number_should_match`, `facets`,
+    /// `facet_depth` — can be set on the returned value.
     #[must_use]
     pub fn build_request(&self) -> SearchRequest {
         SearchRequest {
@@ -262,6 +287,8 @@ impl QueryBuilder {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         }
     }
 }
@@ -424,6 +451,29 @@ mod tests {
         assert_eq!(json["offset"], 20);
         assert_eq!(json["order_by"], "price");
         assert_eq!(json["sort"], "asc");
+    }
+
+    #[test]
+    fn semantic_builder_builds_a_semantic_clause() {
+        // fixtures/query-builder/build.json → QRY-010-semantic
+        let req = QueryBuilder::semantic()
+            .term("movies about a man who loses his memory")
+            .build_request();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({
+                "query": { "semantic": { "ctx": "movies about a man who loses his memory" } }
+            })
+        );
+
+        let q = QueryBuilder::semantic()
+            .term("tom hanks movies")
+            .occur(OccurMode::Must)
+            .build();
+        assert_eq!(
+            serde_json::to_value(&q).unwrap(),
+            serde_json::json!({ "occur": "must", "semantic": { "ctx": "tom hanks movies" } })
+        );
     }
 
     #[test]

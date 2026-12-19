@@ -163,6 +163,41 @@ async fn get_index_capabilities_sends_correct_request() {
     assert!(resp.ai.search_summary_configured);
     assert!(resp.ai.llm_provider_configured);
     assert!(!resp.ai.llm_model_configured);
+    // Engines before 0.12.0 do not send the semantic flags.
+    assert!(!resp.ai.semantic_search_configured);
+    assert!(!resp.ai.intent_detection_model_configured);
+}
+
+#[tokio::test]
+async fn get_index_capabilities_decodes_the_semantic_flags() {
+    // fixtures/requests/indexes.json → OPS-033-capabilities
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/index/products/capabilities"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
+                "ai": {
+                    "enabled": true,
+                    "searchSummaryConfigured": true,
+                    "llmProviderConfigured": true,
+                    "llmModelConfigured": false,
+                    "semanticSearchConfigured": true,
+                    "intentDetectionModelConfigured": true,
+                    "futureFlag": true
+                }
+            }))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.get_index_capabilities("products").await.unwrap();
+    assert!(resp.ai.enabled);
+    assert!(!resp.ai.llm_model_configured);
+    assert!(resp.ai.semantic_search_configured);
+    assert!(resp.ai.intent_detection_model_configured);
 }
 
 #[tokio::test]
@@ -1427,6 +1462,103 @@ async fn create_federation_sends_correct_body() {
 }
 
 #[tokio::test]
+async fn create_federation_sends_its_ai_settings() {
+    // fixtures/requests/federations.json → OPS-040-create-with-ai
+    use super::types::{AiConfig, Federation, FederationRequest, LlmProvider, SearchSummaryConfig};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/federation"))
+        .and(header("Authorization", "test-ingest-key"))
+        .and(body_json(serde_json::json!({
+            "name": "news",
+            "friendly_name": "News",
+            "index_configurations": [{ "name": "articles", "weight_multiplier": 1.0 }],
+            "ai_enabled": true,
+            "ai": {
+                "llm_provider": "openai",
+                "llm_api_key": "sk-test",
+                "intent_detection_model": "gpt-4o-mini",
+                "search_summary": { "model": "gpt-4o-mini" }
+            }
+        })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
+                "name": "news",
+                "friendly_name": "News",
+                "created_at": "2026-12-01T12:00:00Z",
+                "created_by": null,
+                "last_modified": "2026-12-01T12:00:00Z",
+                "last_modified_by": null,
+                "organization_id": null,
+                "index_configurations": [{ "name": "articles", "weight_multiplier": 1.0 }],
+                "ai_enabled": true,
+                "ai": {
+                    "llm_provider": "openai",
+                    "llm_base_url": null,
+                    "llm_region": null,
+                    "intent_detection_model": "gpt-4o-mini",
+                    "search_summary": { "model": "gpt-4o-mini" }
+                }
+            }))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let request = FederationRequest {
+        ai_enabled: Some(true),
+        ai: Some(AiConfig {
+            llm_api_key: Some("sk-test".into()),
+            intent_detection_model: Some("gpt-4o-mini".into()),
+            search_summary: Some(SearchSummaryConfig {
+                model: "gpt-4o-mini".into(),
+                ..Default::default()
+            }),
+            ..AiConfig::new(LlmProvider::Openai)
+        }),
+        ..FederationRequest::new("news", "News", ["articles"])
+    };
+    let resp = client.create_federation(&request).await.unwrap();
+
+    // The redacted response, without llm_api_key, decodes as a Federation.
+    let federation: Federation = serde_json::from_value(resp).unwrap();
+    assert_eq!(federation.ai_enabled, Some(true));
+    let ai = federation.ai.expect("ai present");
+    assert_eq!(ai.llm_provider, LlmProvider::Openai);
+    assert_eq!(ai.intent_detection_model.as_deref(), Some("gpt-4o-mini"));
+    assert!(ai.llm_api_key.is_none());
+}
+
+#[tokio::test]
+async fn get_federation_decodes_ai_settings_and_their_absence() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/federation/news"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
+                "name": "news",
+                "friendly_name": "News",
+                "created_at": "2026-12-01T12:00:00Z",
+                "last_modified": "2026-12-01T12:00:00Z",
+                "index_configurations": [],
+                "ai_enabled": false,
+                "ai": null
+            }))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let federation = client.get_federation("news").await.unwrap();
+    assert_eq!(federation.ai_enabled, Some(false));
+    assert!(federation.ai.is_none());
+}
+
+#[tokio::test]
 async fn update_federation_uses_admin_key() {
     use super::types::FederationRequest;
 
@@ -1619,6 +1751,7 @@ fn bedrock_ai() -> super::types::AiConfig {
 
     AiConfig {
         llm_region: Some("us-east-1".into()),
+        intent_detection_model: Some("global.anthropic.claude-haiku-4-5-20251001-v1:0".into()),
         search_summary: Some(SearchSummaryConfig {
             model: "global.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
             ..Default::default()
@@ -1631,6 +1764,7 @@ fn bedrock_ai_json() -> serde_json::Value {
     serde_json::json!({
         "llm_provider": "bedrock",
         "llm_region": "us-east-1",
+        "intent_detection_model": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
         "search_summary": { "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0" }
     })
 }
@@ -2300,6 +2434,7 @@ fn index_config_ai_roundtrip() {
             llm_region: None,
             llm_base_url: None,
             llm_api_key: None,
+            intent_detection_model: Some("claude-haiku-5".into()),
         }),
         ..Default::default()
     };
@@ -2308,6 +2443,7 @@ fn index_config_ai_roundtrip() {
     assert_eq!(json["ai_enabled"], true);
     assert_eq!(json["ai"]["llm_provider"], "anthropic");
     assert_eq!(json["ai"]["search_summary"]["model"], "claude-sonnet-5");
+    assert_eq!(json["ai"]["intent_detection_model"], "claude-haiku-5");
     // Unset optional fields stay off the wire.
     assert!(json["ai"].get("llm_region").is_none());
 
