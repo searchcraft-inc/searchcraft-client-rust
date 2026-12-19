@@ -299,11 +299,24 @@ pub struct IndexConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ingestion: Option<IngestionConfig>,
     /// Whether AI-powered features are enabled for this index (engine
-    /// 0.10.0+). Changing this requires an admin-level key.
+    /// 0.10.0+).
+    ///
+    /// Setting this (or [`ai`](Self::ai)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key, because only a key holding
+    /// `MODIFY_INDEX` may change AI settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_enabled: Option<bool>,
     /// AI configuration for LLM-powered features such as search summarization
     /// (engine 0.10.0+).
+    ///
+    /// Setting this (or [`ai_enabled`](Self::ai_enabled)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key. [`AiConfig::llm_api_key`] comes back
+    /// redacted from [`get_index`](crate::SearchcraftClient::get_index) unless
+    /// the read key holds `MODIFY_INDEX`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiConfig>,
 }

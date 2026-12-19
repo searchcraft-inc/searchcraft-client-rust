@@ -20,6 +20,40 @@ fn envelope(data: serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "status": 200, "data": data })
 }
 
+/// Helper: create a client with only the given key slots filled.
+fn client_with_keys(
+    base_url: &str,
+    read: Option<&str>,
+    ingest: Option<&str>,
+    admin: Option<&str>,
+) -> SearchcraftClient {
+    let mut config = Config::new(base_url, read, ingest).unwrap();
+    if let Some(admin) = admin {
+        config = config.with_admin_key(admin);
+    }
+    SearchcraftClient::from_config(config).unwrap()
+}
+
+/// Mounts a catch-all mock that fails the test (when the server is dropped)
+/// if any request reaches it.
+async fn expect_no_request(server: &MockServer) {
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(500))
+        .expect(0)
+        .mount(server)
+        .await;
+}
+
+/// Asserts that an error is a configuration error naming the missing slot.
+fn assert_missing_key(err: &crate::Error, slot: &str) {
+    match err {
+        crate::Error::Configuration(message) => {
+            assert!(message.contains(slot), "expected {slot} in {message:?}");
+        }
+        other => panic!("expected a configuration error, got {other:?}"),
+    }
+}
+
 // ── Index tests ──────────────────────────────────────────────────────
 
 #[tokio::test]
@@ -65,11 +99,11 @@ async fn get_index_sends_correct_request() {
 }
 
 #[tokio::test]
-async fn delete_index_sends_correct_request() {
+async fn delete_index_uses_admin_key() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path("/index/products"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-admin-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "status": 200,
             "data": "index deleted"
@@ -141,7 +175,7 @@ async fn create_index_posts_to_the_collection_with_the_name_in_the_body() {
     // index that does not exist yet.
     Mock::given(method("POST"))
         .and(path("/index"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-admin-key"))
         .and(body_json(serde_json::json!({
             "index": {
                 "name": "products",
@@ -183,6 +217,7 @@ async fn create_index_overwriting_sets_the_override_flag() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/index"))
+        .and(header("Authorization", "test-admin-key"))
         .and(body_json(serde_json::json!({
             "index": { "name": "products" },
             "override_if_exists": true
@@ -640,11 +675,11 @@ async fn get_federation_sends_correct_request() {
 }
 
 #[tokio::test]
-async fn delete_federation_uses_ingest_key() {
+async fn delete_federation_uses_admin_key() {
     let server = MockServer::start().await;
     Mock::given(method("DELETE"))
         .and(path("/federation/global"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-admin-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!("federation deleted"))),
@@ -1023,7 +1058,7 @@ async fn track_measure_event_sends_expected_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/measure/event"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-read-key"))
         // Unset optional properties must not appear on the wire.
         .and(body_json(serde_json::json!({
             "event_name": "document_clicked",
@@ -1063,7 +1098,7 @@ async fn track_measure_batch_wraps_events_in_items() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/measure/batch"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-read-key"))
         // The batch endpoint expects `{ "items": [...] }`, not a bare array.
         .and(body_json(serde_json::json!({
             "items": [
@@ -1146,11 +1181,11 @@ async fn rollback_transaction_sends_correct_request() {
 // ── Stopwords tests ──────────────────────────────────────────────────
 
 #[tokio::test]
-async fn get_stopwords_sends_correct_request() {
+async fn get_stopwords_uses_ingest_key() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/stopwords"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!(["the", "a", "is"]))),
@@ -1230,11 +1265,11 @@ async fn delete_all_stopwords_sends_correct_request() {
 // ── Synonyms tests ──────────────────────────────────────────────────
 
 #[tokio::test]
-async fn get_synonyms_sends_correct_request() {
+async fn get_synonyms_uses_ingest_key() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/synonyms"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!({
                 "nyc": ["new york city"]
@@ -1316,11 +1351,11 @@ async fn delete_all_synonyms_sends_correct_request() {
 // ── Endpoints added from the engine review ───────────────────────────
 
 #[tokio::test]
-async fn get_default_stopwords_sends_correct_request() {
+async fn get_default_stopwords_uses_ingest_key() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/index/products/stopwords/default"))
-        .and(header("Authorization", "test-read-key"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!(["the", "of", "and"]))),
@@ -1392,13 +1427,13 @@ async fn create_federation_sends_correct_body() {
 }
 
 #[tokio::test]
-async fn update_federation_sends_correct_request() {
+async fn update_federation_uses_admin_key() {
     use super::types::FederationRequest;
 
     let server = MockServer::start().await;
     Mock::given(method("PUT"))
         .and(path("/federation/global"))
-        .and(header("Authorization", "test-ingest-key"))
+        .and(header("Authorization", "test-admin-key"))
         .respond_with(
             ResponseTemplate::new(200)
                 .set_body_json(envelope(serde_json::json!("federation updated"))),
@@ -1435,6 +1470,7 @@ async fn list_federations_by_organization_sends_correct_request() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/federation/organization/org-1"))
+        .and(header("Authorization", "test-ingest-key"))
         .respond_with(ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!([]))))
         .expect(1)
         .mount(&server)
@@ -1573,6 +1609,345 @@ async fn dashboard_request_carries_the_query_string() {
         ..Default::default()
     };
     client.get_measure_dashboard_summary(&params).await.unwrap();
+}
+
+// ── Key slots (KEY-010, KEY-011) ─────────────────────────────────────
+
+/// An AI block as the KEY-011 fixtures send it.
+fn bedrock_ai() -> super::types::AiConfig {
+    use super::types::{AiConfig, LlmProvider, SearchSummaryConfig};
+
+    AiConfig {
+        llm_region: Some("us-east-1".into()),
+        search_summary: Some(SearchSummaryConfig {
+            model: "global.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
+            ..Default::default()
+        }),
+        ..AiConfig::new(LlmProvider::Bedrock)
+    }
+}
+
+fn bedrock_ai_json() -> serde_json::Value {
+    serde_json::json!({
+        "llm_provider": "bedrock",
+        "llm_region": "us-east-1",
+        "search_summary": { "model": "global.anthropic.claude-haiku-4-5-20251001-v1:0" }
+    })
+}
+
+fn title_field() -> std::collections::HashMap<String, super::types::FieldConfig> {
+    use super::types::{FieldConfig, FieldType};
+
+    std::collections::HashMap::from([("title".to_string(), FieldConfig::new(FieldType::Text))])
+}
+
+#[tokio::test]
+async fn replace_index_with_ai_settings_uses_the_admin_key() {
+    // fixtures/requests/indexes.json → KEY-011-replace-with-ai-settings
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/index/products"))
+        .and(header("Authorization", "test-admin-key"))
+        .and(body_json(serde_json::json!({
+            "index": {
+                "name": "products",
+                "fields": { "title": { "type": "text" } },
+                "ai_enabled": true,
+                "ai": bedrock_ai_json()
+            },
+            "override_if_exists": true
+        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(envelope(serde_json::json!("index schema replaced"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let config = IndexConfig {
+        fields: Some(title_field()),
+        ai_enabled: Some(true),
+        ai: Some(bedrock_ai()),
+        ..Default::default()
+    };
+    let resp = client.replace_index("products", &config).await.unwrap();
+    assert_eq!(resp, "index schema replaced");
+}
+
+#[tokio::test]
+async fn update_index_with_ai_uses_the_admin_key() {
+    // fixtures/requests/indexes.json → KEY-011-update-with-ai
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/index/products"))
+        .and(header("Authorization", "test-admin-key"))
+        .and(body_json(serde_json::json!({ "ai": bedrock_ai_json() })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!("index updated"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let patch = IndexConfig {
+        ai: Some(bedrock_ai()),
+        ..Default::default()
+    };
+    let resp = client.update_index("products", &patch).await.unwrap();
+    assert_eq!(resp, "index updated");
+}
+
+#[tokio::test]
+async fn update_index_with_ai_enabled_false_still_uses_the_admin_key() {
+    // fixtures/requests/indexes.json → KEY-011-update-with-ai-enabled-false
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/index/products"))
+        .and(header("Authorization", "test-admin-key"))
+        .and(body_json(serde_json::json!({ "ai_enabled": false })))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!("index updated"))),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let patch = IndexConfig {
+        ai_enabled: Some(false),
+        ..Default::default()
+    };
+    client.update_index("products", &patch).await.unwrap();
+}
+
+#[tokio::test]
+async fn update_index_with_ai_settings_and_no_admin_key_fails_before_sending() {
+    // fixtures/requests/indexes.json → KEY-011-update-with-ai-without-admin-key
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    expect_no_request(&server).await;
+
+    let client = client_with_keys(
+        &server.uri(),
+        Some("test-read-key"),
+        Some("test-ingest-key"),
+        None,
+    );
+    let patch = IndexConfig {
+        ai_enabled: Some(true),
+        ..Default::default()
+    };
+    let err = client.update_index("products", &patch).await.unwrap_err();
+    assert_missing_key(&err, "admin_key");
+}
+
+#[tokio::test]
+async fn replace_index_without_ai_settings_and_no_ingest_key_fails_before_sending() {
+    // fixtures/requests/indexes.json → KEY-011-replace-without-ingest-key
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    expect_no_request(&server).await;
+
+    let client = client_with_keys(
+        &server.uri(),
+        Some("test-read-key"),
+        None,
+        Some("test-admin-key"),
+    );
+    let config = IndexConfig {
+        fields: Some(title_field()),
+        ..Default::default()
+    };
+    let err = client.replace_index("products", &config).await.unwrap_err();
+    assert_missing_key(&err, "ingest_key");
+}
+
+#[tokio::test]
+async fn update_index_ai_rejection_is_an_authentication_error() {
+    // fixtures/requests/indexes.json → KEY-011-update-ai-rejected-without-modify-index
+    use super::types::{AiConfig, IndexConfig, LlmProvider};
+
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/index/products"))
+        .and(header("Authorization", "test-admin-key"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "status": 401,
+            "data": "changing ai_enabled or ai requires admin index permissions"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let patch = IndexConfig {
+        ai: Some(AiConfig::new(LlmProvider::Ollama)),
+        ..Default::default()
+    };
+    let err = client.update_index("products", &patch).await.unwrap_err();
+    match err {
+        crate::Error::Authentication { status, message } => {
+            assert_eq!(status, 401);
+            assert_eq!(
+                message,
+                "changing ai_enabled or ai requires admin index permissions"
+            );
+        }
+        other => panic!("expected an authentication error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn create_index_with_an_ingest_only_config_fails_before_sending() {
+    use super::types::IndexConfig;
+
+    let server = MockServer::start().await;
+    expect_no_request(&server).await;
+
+    let client = client_with_keys(&server.uri(), None, Some("test-ingest-key"), None);
+    let err = client
+        .create_index("products", &IndexConfig::default())
+        .await
+        .unwrap_err();
+    assert_missing_key(&err, "admin_key");
+}
+
+#[tokio::test]
+async fn delete_index_does_not_fall_back_to_the_ingest_key() {
+    let server = MockServer::start().await;
+    expect_no_request(&server).await;
+
+    let client = client_with_keys(
+        &server.uri(),
+        Some("test-read-key"),
+        Some("test-ingest-key"),
+        None,
+    );
+    let err = client.delete_index("products").await.unwrap_err();
+    assert_missing_key(&err, "admin_key");
+}
+
+#[tokio::test]
+async fn synonym_reads_do_not_fall_back_to_the_read_key() {
+    let server = MockServer::start().await;
+    expect_no_request(&server).await;
+
+    let client = client_with_keys(&server.uri(), Some("test-read-key"), None, None);
+    assert_missing_key(
+        &client.get_synonyms("products").await.unwrap_err(),
+        "ingest_key",
+    );
+    assert_missing_key(
+        &client.get_stopwords("products").await.unwrap_err(),
+        "ingest_key",
+    );
+    assert_missing_key(
+        &client.get_default_stopwords("products").await.unwrap_err(),
+        "ingest_key",
+    );
+    assert_missing_key(
+        &client
+            .list_federations_by_organization("org-1")
+            .await
+            .unwrap_err(),
+        "ingest_key",
+    );
+}
+
+#[tokio::test]
+async fn track_measure_event_works_with_only_a_read_key() {
+    // fixtures/config/key-selection.json → KEY-010-track-event-uses-read-slot
+    use super::types::{MeasureEvent, MeasureRequestProperties, MeasureRequestUser};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/measure/event"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(envelope(serde_json::json!(""))))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_with_keys(&server.uri(), Some("test-read-key"), None, None);
+    let event = MeasureEvent::new(
+        "document_clicked",
+        MeasureRequestProperties::new(["products"]),
+        MeasureRequestUser::new("u-1"),
+    );
+    assert_eq!(client.track_measure_event(&event).await.unwrap(), "");
+}
+
+#[tokio::test]
+async fn health_check_without_a_read_key_sends_no_authorization() {
+    // fixtures/config/key-selection.json → KEY-010-health-without-read-key
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/healthcheck"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "data": "Searchcraft is healthy."
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_with_keys(&server.uri(), None, Some("test-ingest-key"), None);
+    let resp = client.health_check().await.unwrap();
+    assert_eq!(resp.data, "Searchcraft is healthy.");
+
+    let received = server.received_requests().await.unwrap();
+    assert!(received[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn measure_status_without_a_read_key_sends_no_authorization() {
+    // fixtures/config/key-selection.json → KEY-010-measure-status-without-read-key
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/measure/status"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "data": { "enabled": false }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_with_keys(&server.uri(), None, Some("test-ingest-key"), None);
+    let resp = client.get_measure_status().await.unwrap();
+    assert!(!resp.enabled);
+
+    let received = server.received_requests().await.unwrap();
+    assert!(received[0].headers.get("authorization").is_none());
+}
+
+#[tokio::test]
+async fn measure_status_sends_the_read_key_when_configured() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/measure/status"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": 200,
+            "data": { "enabled": true }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    assert!(client.get_measure_status().await.unwrap().enabled);
 }
 
 // ── Error handling tests ─────────────────────────────────────────────

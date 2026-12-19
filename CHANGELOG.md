@@ -17,6 +17,30 @@
   The `term`, `field` and `field_in` builder steps point to it; they still
   insert values as given.
 
+### Changed
+
+- **Breaking:** key slots follow what engine 0.12.0 requires for each route
+  (KEY-010). A call whose slot is empty returns `Error::Configuration` without
+  sending anything; there is no fallback to another key (KEY-002, KEY-003).
+  - `create_index` and `create_index_overwriting` use the admin key, which
+    must be a super-user key (`AuthKeyPermission::SUPER_USER`); `delete_index`
+    uses the admin key. Both used the ingest key, which the engine rejects.
+  - `replace_index` and `update_index` use the ingest key, or the admin key
+    when the config sets `ai` or `ai_enabled` (to any value), since only a key
+    holding `MODIFY_INDEX` may change AI settings (KEY-011). Before, AI changes
+    went with the ingest key, so the engine ignored them on a replace and
+    rejected them on an update.
+  - `get_synonyms`, `get_stopwords`, `get_default_stopwords` and
+    `list_federations_by_organization` use the ingest key (the engine requires
+    write permissions for them) instead of the read key.
+  - `update_federation` and `delete_federation` use the admin key instead of
+    the ingest key.
+  - `track_measure_event` and `track_measure_batch` use the read key instead
+    of the ingest key, so browser code holding a public key can record events.
+  - `health_check` and `get_measure_status` are public: they send the read key
+    when configured and no `Authorization` header otherwise, instead of
+    failing when no read key is configured.
+
 ### Removed
 
 - **Breaking:** the `fieldnorms` and `precision` fields are removed from

@@ -262,9 +262,15 @@ has already started.
 
 ### Index management
 
+Creating an index uses the admin key, which must be a super-user key; reads use
+the read key, and updates without AI settings use the ingest key (see
+[Which key each call uses](#which-key-each-call-uses)).
+
 ```rust,no_run
 # async fn example() -> Result<(), searchcraft::Error> {
-# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+# let config = searchcraft::Config::new("https://x.io", Some("k"), Some("w"))?
+#     .with_admin_key("super-user-key");
+# let client = searchcraft::SearchcraftClient::from_config(config)?;
 use std::collections::HashMap;
 use searchcraft::admin::types::{FieldConfig, FieldType, IndexConfig};
 
@@ -362,6 +368,37 @@ let config = Config::new(
 let client = searchcraft::SearchcraftClient::from_config(config)?;
 # Ok::<(), searchcraft::Error>(())
 ```
+
+### Which key each call uses
+
+The client holds up to three keys and picks one per call. It never falls back
+to another key: a call whose key is not configured returns
+`Error::Configuration` without sending anything.
+
+| Key | Used for |
+|-----|----------|
+| read | Searches and summaries, reading indexes, documents and federations, federation capabilities and stats, measure events and dashboards |
+| ingest | Inserting and deleting documents, transactions, synonyms and stopwords (reads included), creating federations, listing federations by organization, and replacing or updating an index **without** AI settings |
+| admin | Creating indexes (needs a super-user key, mask `511`), deleting indexes, replacing or updating an index **with** AI settings (`ai` or `ai_enabled` set, to any value), updating and deleting federations, and managing auth keys |
+
+`health_check` and `get_measure_status` are public: they send the read key when
+one is configured and no `Authorization` header otherwise.
+
+Some calls need more than the usual permissions of their key:
+
+- Summaries and `semantic` queries need a read key with the AI add-on
+  (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain read key gets
+  `Error::Authentication`.
+- The measure dashboards need a read key with the analytics add-on
+  (`AuthKeyPermission::READ | AuthKeyPermission::ANALYTICS`).
+- Federation reads, searches and summaries need a read key created for that
+  federation (its `federation_name`), with the AI add-on for summaries.
+- Creating an index needs a super-user key (`AuthKeyPermission::SUPER_USER`) in
+  the admin slot; an `ADMIN` key (mask `63`) covers every other admin call.
+
+`replace_index` without AI settings keeps the index's stored AI settings. With
+AI settings it replaces them with what you send, so send the complete `ai`
+block.
 
 ## Error handling
 

@@ -48,18 +48,21 @@ impl SearchcraftClient {
     ///
     /// `GET /federation/organization/{organization_id}`
     ///
+    /// Uses the ingest key: the engine requires the `MODIFY_DOCUMENTS`
+    /// permission for this route.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured, or [`Error::NotFound`](crate::Error::NotFound) if the
-    /// organization does not exist.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
+    /// ingest key is configured, or [`Error::NotFound`](crate::Error::NotFound)
+    /// if the organization does not exist.
     pub async fn list_federations_by_organization(
         &self,
         organization_id: &str,
     ) -> error::Result<Vec<Federation>> {
         let path = format!("federation/organization/{organization_id}");
         self.transport
-            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .request_data(Method::GET, &path, Operation::Write, None::<&()>)
             .await
     }
 
@@ -105,10 +108,14 @@ impl SearchcraftClient {
     ///
     /// `PUT /federation/{federation_name}`
     ///
+    /// Uses the admin key: the engine accepts an update only from a key scoped
+    /// to the federation or one holding `MODIFY_AUTH`, and an unscoped ingest
+    /// key is neither.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured, or
     /// [`Error::NotFound`](crate::Error::NotFound) if the federation does not
     /// exist.
     pub async fn update_federation(
@@ -118,7 +125,7 @@ impl SearchcraftClient {
     ) -> error::Result<serde_json::Value> {
         let path = format!("federation/{federation_name}");
         self.transport
-            .request_data(Method::PUT, &path, Operation::Write, Some(request))
+            .request_data(Method::PUT, &path, Operation::Admin, Some(request))
             .await
     }
 
@@ -128,16 +135,19 @@ impl SearchcraftClient {
     ///
     /// `DELETE /federation/{federation_name}`
     ///
+    /// Uses the admin key, for the same reason as
+    /// [`update_federation`](Self::update_federation).
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured, or
     /// [`Error::NotFound`](crate::Error::NotFound) if the federation does not
     /// exist.
     pub async fn delete_federation(&self, federation_name: &str) -> error::Result<String> {
         let path = format!("federation/{federation_name}");
         self.transport
-            .request_data(Method::DELETE, &path, Operation::Write, None::<&()>)
+            .request_data(Method::DELETE, &path, Operation::Admin, None::<&()>)
             .await
     }
 
