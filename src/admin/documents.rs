@@ -7,6 +7,8 @@
 //! index's `auto_commit_delay` or explicitly via
 //! [`commit_transaction`](SearchcraftClient::commit_transaction).
 
+use std::collections::HashSet;
+
 use reqwest::Method;
 use serde::Serialize;
 
@@ -105,11 +107,12 @@ impl SearchcraftClient {
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with an `exact`
     /// query on `id`. The id is escaped with [`escape`], so spaces or query
-    /// syntax in it cannot widen the delete, and `limit` is set to 10,000 so
-    /// every copy of a document inserted more than once under the same id is
-    /// removed (the engine deletes only the first `limit` matches, 20 when
-    /// omitted). Deleting an id that does not exist succeeds with a
-    /// `num_removed` of zero.
+    /// syntax in it cannot widen the delete. The engine deletes only the first
+    /// `limit` matches of a query (20 when omitted), so `limit` is set to
+    /// 10,000 to cover a document inserted more than once under the same id.
+    /// One call therefore removes at most 10,000 documents: if `num_removed`
+    /// is 10,000, more copies may remain, so commit and call again. Deleting
+    /// an id that does not exist succeeds with a `num_removed` of zero.
     ///
     /// Write numeric ids as their decimal digits (`"42"`). The deletion takes
     /// effect once the transaction is committed.
@@ -138,50 +141,58 @@ impl SearchcraftClient {
     /// Deletes the documents whose own `id` field equals any of `document_ids`.
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with one `should`
-    /// `exact` clause on `id` per id, each escaped as in
+    /// `exact` clause on `id` per distinct id, each escaped as in
     /// [`delete_document`](Self::delete_document), and a `limit` of 10,000.
     /// Ids may be strings or numbers (a `serde_json::Value` list can mix them);
-    /// numbers are written as their decimal digits.
+    /// numbers are written as their decimal digits, and a repeated id is sent
+    /// once (`3` and `"3"` are the same id).
     ///
-    /// More than 1,000 ids are sent as several requests of at most 1,000 ids
-    /// each. The result then adds up `num_removed` across the requests and
-    /// carries the last request's `detail`; if a request fails, the ones before
-    /// it have already been applied.
+    /// More than 1,000 distinct ids are sent as several requests of at most
+    /// 1,000 ids each. Each request removes at most 10,000 documents; if a
+    /// request reaches that, more copies may remain, so commit and call again.
+    /// The result adds up `num_removed` across the requests, so a document
+    /// matched by two different ids in different requests is counted twice,
+    /// and carries the last request's `detail`. If a request fails, the ones
+    /// before it have already been applied.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
     /// ingest key is configured, or
     /// [`Error::Validation`](crate::Error::Validation) either before anything
-    /// is sent, when an id is not a string, number or boolean, or from the
-    /// engine (400), when the index does not exist.
+    /// is sent, when `document_ids` is empty or an id is not a string, number
+    /// or boolean, or from the engine (400), when the index does not exist.
     pub async fn batch_delete_documents(
         &self,
         index_name: &str,
         document_ids: &[impl Serialize],
     ) -> error::Result<DocumentDeleteResponse> {
-        let path = format!("index/{index_name}/documents/query");
-        let clauses = document_ids
-            .iter()
-            .map(|id| {
-                id_text(id)
-                    .map(|text| SearchQuery::exact(id_clause(&text)).with_occur(OccurMode::Should))
-            })
-            .collect::<error::Result<Vec<_>>>()?;
+        // An empty list would send an empty clause list, which the engine
+        // does not read as "nothing" (VAL-020).
+        if document_ids.is_empty() {
+            return Err(error::Error::Validation {
+                message: "document_ids must not be empty".into(),
+                field: Some("document_ids".into()),
+            });
+        }
 
-        // An empty list still makes one request, as it always has; the engine
-        // answers an empty query with `num_removed: 0`.
-        let batches: Vec<&[SearchQuery]> = if clauses.is_empty() {
-            vec![&[]]
-        } else {
-            clauses.chunks(MAX_IDS_PER_DELETE).collect()
-        };
+        let path = format!("index/{index_name}/documents/query");
+        // Until a commit, a later request counts a document an earlier one
+        // already deleted, so a repeated id is sent once (OPS-021).
+        let mut seen = HashSet::new();
+        let mut clauses = Vec::new();
+        for id in document_ids {
+            let clause = id_clause(&id_text(id)?);
+            if seen.insert(clause.clone()) {
+                clauses.push(SearchQuery::exact(clause).with_occur(OccurMode::Should));
+            }
+        }
 
         let mut total = DocumentDeleteResponse {
             detail: String::new(),
             num_removed: 0,
         };
-        for batch in batches {
+        for batch in clauses.chunks(MAX_IDS_PER_DELETE) {
             let body = DeleteByQueryBody {
                 query: QueryPayload::Multiple(batch.to_vec()),
                 limit: DELETE_BY_ID_LIMIT,

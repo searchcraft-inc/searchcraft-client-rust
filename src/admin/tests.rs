@@ -449,6 +449,22 @@ async fn delete_document_escapes_query_syntax_in_the_id() {
 }
 
 #[tokio::test]
+async fn delete_document_escapes_comparison_signs_in_the_id() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-comparison
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": { "exact": { "ctx": r"id:\>10" } }, "limit": 10000 }),
+        1,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.delete_document("products", ">10").await.unwrap();
+    assert_eq!(resp.num_removed, 1);
+}
+
+#[tokio::test]
 async fn batch_insert_documents_sends_array_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -553,6 +569,84 @@ async fn batch_delete_documents_rejects_ids_that_cannot_be_written_as_text() {
 
     let client = test_client(&server.uri());
     let ids = [serde_json::json!("SKU-1"), serde_json::Value::Null];
+    let err = client
+        .batch_delete_documents("products", &ids)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, crate::Error::Validation { field: Some(f), .. } if f == "document_ids"),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn batch_delete_documents_sends_a_repeated_id_once() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-ids-repeated
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({
+            "query": [
+                { "occur": "should", "exact": { "ctx": "id:SKU-1" } },
+                { "occur": "should", "exact": { "ctx": "id:3" } }
+            ],
+            "limit": 10000
+        }),
+        2,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let ids = [
+        serde_json::json!("SKU-1"),
+        serde_json::json!(3),
+        serde_json::json!("SKU-1"),
+        serde_json::json!("3"),
+    ];
+    let resp = client
+        .batch_delete_documents("products", &ids)
+        .await
+        .unwrap();
+    assert_eq!(resp.num_removed, 2);
+}
+
+#[tokio::test]
+async fn batch_delete_documents_drops_repeats_before_splitting() {
+    // 1,000 distinct ids plus two repeats fit in one request.
+    let server = MockServer::start().await;
+    let clauses: Vec<serde_json::Value> = (0..1000)
+        .map(|n| serde_json::json!({ "occur": "should", "exact": { "ctx": format!("id:{n}") } }))
+        .collect();
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": clauses, "limit": 10000 }),
+        1000,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let mut ids: Vec<serde_json::Value> = (0..1000).map(|n| serde_json::json!(n)).collect();
+    ids.push(serde_json::json!(0));
+    ids.push(serde_json::json!("999"));
+    let resp = client
+        .batch_delete_documents("products", &ids)
+        .await
+        .unwrap();
+    assert_eq!(resp.num_removed, 1000);
+}
+
+#[tokio::test]
+async fn batch_delete_documents_rejects_an_empty_list() {
+    // fixtures/validation/documents.json → VAL-020-empty-delete-ids
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let ids: [&str; 0] = [];
     let err = client
         .batch_delete_documents("products", &ids)
         .await
@@ -676,6 +770,32 @@ async fn get_federation_stats_decodes_the_engine_shape() {
     assert_eq!(resp.indices.len(), 2);
     assert_eq!(resp.indices[0]["articles"].document_count, 20);
     assert_eq!(resp.indices[1]["videos"].document_count, 10);
+}
+
+#[tokio::test]
+async fn get_federation_capabilities_maps_a_401_to_authentication() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/federation/news/capabilities"))
+        .and(header("Authorization", "test-read-key"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+            "status": 401,
+            "data": "Unauthorized: key is not allowed on this federation."
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = test_client(&server.uri());
+    let err = client
+        .get_federation_capabilities("news")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, crate::Error::Authentication { status: 401, message }
+            if message == "Unauthorized: key is not allowed on this federation."),
+        "got {err:?}"
+    );
 }
 
 #[tokio::test]

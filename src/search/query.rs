@@ -31,16 +31,26 @@ use std::fmt::Write;
 use super::types::{OccurMode, QueryMode, QueryPayload, SearchQuery, SearchRequest};
 use crate::types::SortDirection;
 
-/// Characters the query language reserves, as listed on the Search page.
-const RESERVED: [char; 17] = [
-    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', ' ',
+/// Characters the query language reserves: the ones listed on the Search
+/// page, plus `<`, `>` (which start a range such as `price:>10`) and `'`
+/// (which quotes a phrase).
+const RESERVED: [char; 20] = [
+    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', ' ', '<', '>',
+    '\'',
 ];
 
 /// Escapes a value so the engine reads it literally inside a query string.
 ///
 /// Prefixes each character the query language reserves with a backslash:
 /// `+`, `,`, `^`, `` ` ``, `:`, `{`, `}`, `"`, `[`, `]`, `(`, `)`, `~`, `!`,
-/// `\`, `*` and space. Everything else, `-` and `.` included, is left as is.
+/// `\`, `*`, space, `<`, `>` and `'`. Everything else, `-` and `.` included,
+/// is left as is. Without it, `id:>10` is a range that matches every id
+/// sorting after `10`.
+///
+/// Two values still fail after escaping, with an
+/// [`Error::Validation`](crate::Error::Validation) from the engine rather than
+/// a wider match: one that starts with `-`, and one that starts and ends with
+/// `/` (a regular expression, which the engine refuses).
 ///
 /// The [`QueryBuilder`] steps never escape on their own, because callers pass
 /// query syntax through them (`field("category", "/fiction/*")`). Run values
@@ -50,6 +60,7 @@ const RESERVED: [char; 17] = [
 /// use searchcraft::search::query::{escape, QueryBuilder};
 ///
 /// assert_eq!(escape("a b:(c)"), r"a\ b\:\(c\)");
+/// assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
 ///
 /// let user_input = "C++ (2nd ed.)";
 /// let query = QueryBuilder::exact().field("title", escape(user_input)).build();
@@ -484,6 +495,12 @@ mod tests {
             r#"C\+\+\ \(2nd\ ed.\)\:\ \"Tips\"\ \~\ \*\ \!"#
         );
         assert_eq!(escape(r"a,b^c`d{e}f[g]h\i"), r"a\,b\^c\`d\{e\}f\[g\]h\\i");
+    }
+
+    #[test]
+    fn escape_covers_comparison_signs_and_the_single_quote() {
+        // fixtures/query-builder/build.json → QRY-020-escape-comparison-and-quote
+        assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
     }
 
     #[test]

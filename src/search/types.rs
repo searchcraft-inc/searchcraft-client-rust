@@ -3,8 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 /// The query mode determines how the search engine interprets the query string.
+///
+/// The engine adds modes over time (`semantic` arrived in 0.12.0), so the enum
+/// is `#[non_exhaustive]`: a `match` on it needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum QueryMode {
     /// Fuzzy matching — tolerates typos and partial matches.
     Fuzzy,

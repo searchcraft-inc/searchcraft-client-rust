@@ -60,9 +60,10 @@ impl SearchcraftClient {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if the
-    /// underlying HTTP client cannot be built — for example when a custom
-    /// header name or value is invalid.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if a
+    /// custom header name or value is invalid, if a custom header is
+    /// `Authorization` (in any case), or if the underlying HTTP client cannot
+    /// be built.
     pub fn from_config(config: Config) -> error::Result<Self> {
         let transport = HttpTransport::new(config)?;
         Ok(Self { transport })
@@ -90,6 +91,20 @@ mod tests {
         let client =
             SearchcraftClient::new("https://api.example.com", None::<String>, None::<String>);
         assert!(client.is_err());
+    }
+
+    #[test]
+    fn client_creation_rejects_a_custom_authorization_header() {
+        for name in ["Authorization", "authorization", "AUTHORIZATION"] {
+            let config = Config::new("https://api.example.com", None::<String>, Some("ik"))
+                .unwrap()
+                .with_header(name, "custom");
+            let err = SearchcraftClient::from_config(config).unwrap_err();
+            assert!(
+                matches!(&err, crate::Error::Configuration(m) if m.contains("Authorization")),
+                "{name}: got {err:?}"
+            );
+        }
     }
 
     #[test]

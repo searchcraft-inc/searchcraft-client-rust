@@ -14,10 +14,15 @@ use searchcraft::search::StreamExt;
 use searchcraft::types::SortDirection;
 use searchcraft::SearchcraftClient;
 
+/// Reads a required environment variable, as a configuration error if unset.
+fn env(name: &str) -> Result<String, searchcraft::Error> {
+    std::env::var(name).map_err(|_| searchcraft::Error::Configuration(format!("set {name}")))
+}
+
 #[tokio::main]
 async fn main() -> Result<(), searchcraft::Error> {
-    let url = std::env::var("SEARCHCRAFT_URL").expect("set SEARCHCRAFT_URL");
-    let read_key = std::env::var("SEARCHCRAFT_READ_KEY").expect("set SEARCHCRAFT_READ_KEY");
+    let url = env("SEARCHCRAFT_URL")?;
+    let read_key = env("SEARCHCRAFT_READ_KEY")?;
 
     let client = SearchcraftClient::new(&url, Some(&read_key), None::<String>)?;
 

@@ -43,7 +43,8 @@ impl HttpTransport {
     /// # Errors
     ///
     /// Returns [`Error::Configuration`] if a custom header name or value is
-    /// invalid, or if the underlying HTTP client cannot be built.
+    /// invalid, if a custom header is `Authorization`, or if the underlying
+    /// HTTP client cannot be built.
     pub fn new(config: Config) -> error::Result<Self> {
         // Apply default headers from config.
         let mut default_headers = reqwest::header::HeaderMap::new();
@@ -54,6 +55,13 @@ impl HttpTransport {
         for (name, value) in &config.headers {
             let header_name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
                 .map_err(|e| Error::Configuration(format!("invalid header name '{name}': {e}")))?;
+            // The client chooses the key for each call; a custom value would
+            // ride along on public calls made without one (CFG-004).
+            if header_name == reqwest::header::AUTHORIZATION {
+                return Err(Error::Configuration(
+                    "a custom Authorization header is not allowed; configure keys instead".into(),
+                ));
+            }
             let header_value = value.parse().map_err(|e| {
                 Error::Configuration(format!("invalid header value for '{name}': {e}"))
             })?;

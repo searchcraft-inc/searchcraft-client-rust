@@ -231,7 +231,8 @@ if capabilities.ai.enabled {
 ```
 
 Malformed frames and mid-stream transport failures arrive as `Error` events
-rather than ending the stream. The configured timeout bounds only connection
+rather than ending the stream. A stream that ends with neither a `Done` nor an
+`Error` event was cut short, so treat its summary as incomplete. The configured timeout bounds only connection
 setup for this endpoint, so a slow generation is never cut short. Summary
 requests always send `Accept: text/event-stream`, even if you configure another
 `Accept` header.
@@ -253,10 +254,20 @@ use searchcraft::search::StreamExt;
 if client.get_federation_capabilities("news").await?.ai.search_summary_configured {
     let request = QueryBuilder::fuzzy().term("election results").build_request();
     let mut stream = client.search_federation_summary("news", &request).await?;
+    let mut finished = false;
     while let Some(event) = stream.next().await {
-        if let SummaryStreamEvent::Delta(d) = event {
-            print!("{}", d.content);
+        match event {
+            SummaryStreamEvent::Delta(d) => print!("{}", d.content),
+            SummaryStreamEvent::Done(_) => finished = true,
+            SummaryStreamEvent::Error(e) => {
+                eprintln!("summary failed: {}", e.message);
+                finished = true;
+            }
+            SummaryStreamEvent::Metadata(_) => {}
         }
+    }
+    if !finished {
+        eprintln!("summary incomplete: the stream ended early");
     }
 }
 # Ok(())
@@ -586,6 +597,10 @@ let config = Config::new(
 let client = searchcraft::SearchcraftClient::from_config(config)?;
 # Ok::<(), searchcraft::Error>(())
 ```
+
+Custom headers go on every request. `Authorization` cannot be one of them:
+the client sends the key each call needs, so `from_config` returns
+`Error::Configuration` for it.
 
 ### Which key each call uses
 

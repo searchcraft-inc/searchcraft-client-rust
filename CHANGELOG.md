@@ -34,7 +34,9 @@
   and `ai` (engine 0.12.0), omitted when unset. `update_federation` keeps the
   stored values when they are left unset (OPS-040).
 - `search::query::escape`, which backslash-escapes the characters the query
-  language reserves so a value from user input matches literally (QRY-020).
+  language reserves so a value from user input matches literally (QRY-020):
+  the ones the Search page lists, and also `<`, `>` and `'`, since the
+  engine reads `id:>10` as a range and `'` as the start of a phrase.
   The `term`, `field` and `field_in` builder steps point to it; they still
   insert values as given.
 
@@ -67,8 +69,14 @@
   (`intent_detection_model`) and `Federation` and `FederationRequest` (`ai`,
   `ai_enabled`), and the `QueryMode::Semantic` variant. Code that builds these
   types with a struct literal must set the new fields (`None` or `false`), or
-  use the constructors and `..Default::default()` where available; an
-  exhaustive `match` on `QueryMode` needs the new arm.
+  use the constructors and `..Default::default()` where available.
+- **Breaking:** `QueryMode` is `#[non_exhaustive]`, so a `match` on it needs a
+  wildcard arm; modes the engine adds later will not break it again.
+- **Breaking:** a custom `Authorization` header (`Config::with_header`, in
+  any case) makes building the client fail with `Error::Configuration`
+  (CFG-004). The client sends the key each call needs; a custom value was
+  also sent on `health_check` and `get_measure_status` when no read key is
+  configured.
 
 ### Removed
 
@@ -90,12 +98,15 @@
   delete other documents, and only the first 20 copies of a repeated id were
   removed (OPS-021).
 - `batch_delete_documents` now deletes by query, with one escaped `should`
-  clause per id, `limit: 10000`, and at most 1,000 ids per request (more are
-  split across requests and their `num_removed` added up). It used the
-  field-match route, which compares the raw value with the indexed terms, so
-  on an ordinary text `id` field ids such as `SKU-1` matched nothing and the
-  call reported `num_removed: 0` (OPS-021). Ids must be strings, numbers or
-  booleans; anything else is a `Validation` error before sending.
+  clause per distinct id (`3` and `"3"` count as one), `limit: 10000`, and at
+  most 1,000 ids per request (more are split across requests and their
+  `num_removed` added up). It used the field-match route, which compares the
+  raw value with the indexed terms, so on an ordinary text `id` field ids
+  such as `SKU-1` matched nothing and the call reported `num_removed: 0`
+  (OPS-021). Ids must be strings, numbers or booleans; anything else is a
+  `Validation` error before sending.
+- **Breaking:** `batch_delete_documents` with an empty list is a `Validation`
+  error and sends nothing (VAL-020).
 - **Breaking:** `get_federation_stats` failed to decode every engine
   response. `FederationStats` is now the engine's shape, the same as
   `AllIndexStatsResponse` (`index_count`, `total_document_count`, and

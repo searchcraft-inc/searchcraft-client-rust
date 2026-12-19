@@ -133,6 +133,10 @@ impl Config {
     }
 
     /// Add a custom header sent with every request.
+    ///
+    /// `Authorization` is not allowed (building the client fails with
+    /// [`Error::Configuration`]): the client sends the key each call needs,
+    /// and public calls made without a read key send none.
     #[must_use]
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
