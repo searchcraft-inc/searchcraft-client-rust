@@ -3,8 +3,12 @@
 use serde::{Deserialize, Serialize};
 
 /// The query mode determines how the search engine interprets the query string.
+///
+/// The engine adds modes over time (`semantic` arrived in 0.12.0), so the enum
+/// is `#[non_exhaustive]`: a `match` on it needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum QueryMode {
     /// Fuzzy matching — tolerates typos and partial matches.
     Fuzzy,
@@ -12,6 +16,10 @@ pub enum QueryMode {
     Exact,
     /// Dynamic matching — the engine chooses the best strategy.
     Dynamic,
+    /// Semantic search — natural language, expanded into keyword searches by
+    /// the index's intent detection model (engine 0.12.0+). See
+    /// [`SearchQuery::semantic`].
+    Semantic,
 }
 
 /// The occur mode for boolean query composition.
@@ -83,8 +91,8 @@ pub struct MoreLikeThisContext {
 /// A single search query clause.
 ///
 /// Serializes to `{ "fuzzy": { "ctx": "..." } }` — or `exact`, `dynamic`,
-/// `term`, `more-like-this` — optionally alongside an `occur` field. Exactly
-/// one kind should be set.
+/// `semantic`, `term`, `more-like-this` — optionally alongside an `occur`
+/// field. Exactly one kind should be set.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SearchQuery {
     /// Occur mode for boolean composition. Defaults to `should` server-side.
@@ -108,6 +116,10 @@ pub struct SearchQuery {
     /// Finds documents similar to a reference document.
     #[serde(rename = "more-like-this", skip_serializing_if = "Option::is_none")]
     pub more_like_this: Option<MoreLikeThisContext>,
+    /// Semantic search over natural language (engine 0.12.0+). See
+    /// [`SearchQuery::semantic`] for what it needs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<QueryContext>,
 }
 
 impl SearchQuery {
@@ -120,6 +132,7 @@ impl SearchQuery {
             dynamic: None,
             term: None,
             more_like_this: None,
+            semantic: None,
         }
     }
 
@@ -146,6 +159,48 @@ impl SearchQuery {
     pub fn dynamic(ctx: impl Into<String>) -> Self {
         Self {
             dynamic: Some(QueryContext::new(ctx)),
+            ..Self::empty()
+        }
+    }
+
+    /// Create a semantic query from natural language (engine 0.12.0+).
+    ///
+    /// `ctx` is a plain-language description of what to find, not query
+    /// syntax. The engine detects its intent with the LLM configured for the
+    /// index (or, on a federation search, for the federation itself), runs the
+    /// resulting keywords as searches, and fuses the results; the response's
+    /// [`semantic`](SearchResponseData::semantic) block reports what it did.
+    ///
+    /// It needs:
+    ///
+    /// - a read key carrying the AI add-on
+    ///   (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain read key
+    ///   gets [`Error::Authentication`](crate::Error::Authentication);
+    /// - `ai_enabled` and an `ai` block with an
+    ///   [`intent_detection_model`](crate::admin::types::AiConfig::intent_detection_model)
+    ///   on the index or federation.
+    ///
+    /// At most one semantic clause is allowed per request, it cannot be
+    /// [`OccurMode::MustNot`], `offset + limit` must stay within the engine's
+    /// result limit, and the summary endpoints reject it. The engine checks
+    /// these and answers [`Error::Validation`](crate::Error::Validation); if
+    /// the LLM provider fails, it answers 502
+    /// ([`Error::Api`](crate::Error::Api), retryable) rather than falling back
+    /// to a keyword search.
+    ///
+    /// ```
+    /// use searchcraft::search::types::SearchQuery;
+    ///
+    /// let q = SearchQuery::semantic("movies about a man who loses his memory");
+    /// assert_eq!(
+    ///     serde_json::to_value(&q).unwrap(),
+    ///     serde_json::json!({"semantic": {"ctx": "movies about a man who loses his memory"}})
+    /// );
+    /// ```
+    #[must_use]
+    pub fn semantic(ctx: impl Into<String>) -> Self {
+        Self {
+            semantic: Some(QueryContext::new(ctx)),
             ..Self::empty()
         }
     }
@@ -267,6 +322,22 @@ pub struct SearchRequest {
     /// Added in engine 0.11.0.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum_number_should_match: Option<u32>,
+    /// Set to `false` to skip facet counting; the response then has no
+    /// [`facets`](SearchResponseData::facets). Counted by default.
+    ///
+    /// Added in engine 0.12.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facets: Option<bool>,
+    /// How deep facet counts go. `1` returns top-level counts without
+    /// [`children`](FacetPath::children); omit it for the full tree.
+    ///
+    /// The engine accepts only `1` today and rejects other values with a 400
+    /// ([`Error::Validation`](crate::Error::Validation)); the client sends the
+    /// value as given.
+    ///
+    /// Added in engine 0.12.0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub facet_depth: Option<u32>,
 }
 
 /// A single search hit in the response.
@@ -296,7 +367,8 @@ pub struct FacetPath {
     pub path: String,
     /// Number of documents under this path.
     pub count: u64,
-    /// Nested facet paths, if the server returned a tree.
+    /// Nested facet paths, if the server returned a tree. Absent with
+    /// [`facet_depth`](SearchRequest::facet_depth) `1`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<FacetPath>>,
 }
@@ -304,18 +376,43 @@ pub struct FacetPath {
 /// Facet results keyed by field name.
 pub type Facet = std::collections::HashMap<String, Vec<FacetPath>>;
 
+/// What the engine did with a [`semantic`](SearchQuery::semantic) clause.
+///
+/// Fields the engine leaves out decode to their empty values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SemanticInfo {
+    /// The semantic clause's text, as sent.
+    pub original_query: String,
+    /// The intent the LLM detected, as one sentence.
+    pub detected_intent: String,
+    /// The keywords derived from the intent and run as searches, most
+    /// valuable first.
+    pub bm25_keywords: Vec<String>,
+    /// Whether the intent came from the engine's cache, skipping the LLM call.
+    pub intent_cached: bool,
+}
+
 /// The data portion of a search response.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchResponseData<T = serde_json::Value> {
     /// The matching documents.
     pub hits: Vec<SearchHit<T>>,
     /// Total number of matching documents.
+    ///
+    /// On a semantic search this is the number of distinct documents in the
+    /// fused candidate set, not every match in the index.
     pub count: u64,
-    /// Time the search took, in seconds.
+    /// Time the search took, in seconds. On a semantic search it excludes
+    /// intent detection.
     pub time_taken: f64,
-    /// Facet counts, when the index defines facet fields.
+    /// Facet counts, when the index defines facet fields. Absent when the
+    /// request set [`facets`](SearchRequest::facets) to `false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facets: Option<Vec<Facet>>,
+    /// Present only when the request had a semantic clause (engine 0.12.0+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<SemanticInfo>,
 }
 
 /// A single event in an AI summary stream.
@@ -423,6 +520,8 @@ mod tests {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         };
         let json = serde_json::to_value(&req).unwrap();
         assert_eq!(json["query"]["fuzzy"]["ctx"], "laptop");
@@ -442,6 +541,8 @@ mod tests {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         };
         let json = serde_json::to_value(&req).unwrap();
         assert_eq!(json["order_by"], "price");
@@ -463,6 +564,8 @@ mod tests {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         };
         let json = serde_json::to_value(&req).unwrap();
         let query_arr = json["query"].as_array().unwrap();
@@ -569,6 +672,8 @@ mod tests {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         };
 
         let json = serde_json::to_value(&req).unwrap();
@@ -584,6 +689,126 @@ mod tests {
         assert_eq!(json["minimum_number_should_match"], 2);
         assert_eq!(json["time_decay_field"], "published_at");
         assert_eq!(json["index_weighting"], 1.5);
+    }
+
+    #[test]
+    fn semantic_query_serialization() {
+        let q = SearchQuery::semantic("tom hanks movies");
+        assert_eq!(
+            serde_json::to_value(&q).unwrap(),
+            serde_json::json!({ "semantic": { "ctx": "tom hanks movies" } })
+        );
+        let parsed: SearchQuery =
+            serde_json::from_value(serde_json::json!({ "semantic": { "ctx": "x" } })).unwrap();
+        assert_eq!(parsed, SearchQuery::semantic("x"));
+    }
+
+    #[test]
+    fn facet_options_are_sent_only_when_set() {
+        let mut req = SearchRequest {
+            query: QueryPayload::Single(SearchQuery::exact("category:/fantasy")),
+            limit: Some(1),
+            offset: None,
+            order_by: None,
+            sort: None,
+            time_decay_field: None,
+            index_weighting: None,
+            minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
+        };
+        let json = serde_json::to_value(&req).unwrap();
+        assert!(json.get("facets").is_none());
+        assert!(json.get("facet_depth").is_none());
+
+        // fixtures/requests/search.json → OPS-010-facets-false
+        req.facets = Some(false);
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({
+                "query": { "exact": { "ctx": "category:/fantasy" } },
+                "limit": 1,
+                "facets": false
+            })
+        );
+
+        req.facets = None;
+        req.facet_depth = Some(1);
+        assert_eq!(serde_json::to_value(&req).unwrap()["facet_depth"], 1);
+    }
+
+    #[test]
+    fn search_response_semantic_block_deserializes() {
+        // fixtures/requests/search.json → OPS-011-semantic (response)
+        let json = serde_json::json!({
+            "status": 200,
+            "data": {
+                "hits": [{
+                    "doc": { "id": "77", "title": "Memento" },
+                    "document_id": "9581601997514028734",
+                    "score": 14.82,
+                    "source_index": "movies"
+                }],
+                "count": 37,
+                "time_taken": 0.214,
+                "semantic": {
+                    "original_query": "movies about a man who loses his memory",
+                    "detected_intent": "The user wants films whose protagonist has amnesia.",
+                    "bm25_keywords": ["Memento", "The Bourne Identity"],
+                    "intent_cached": false
+                }
+            }
+        });
+        let resp: SearchResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(resp.data.count, 37);
+        let semantic = resp.data.semantic.expect("semantic present");
+        assert_eq!(
+            semantic.original_query,
+            "movies about a man who loses his memory"
+        );
+        assert_eq!(
+            semantic.detected_intent,
+            "The user wants films whose protagonist has amnesia."
+        );
+        assert_eq!(semantic.bm25_keywords, ["Memento", "The Bourne Identity"]);
+        assert!(!semantic.intent_cached);
+    }
+
+    #[test]
+    fn partial_semantic_block_and_unknown_fields_are_tolerated() {
+        // fixtures/requests/search.json → REQ-033-unknown-response-fields
+        let json = serde_json::json!({
+            "status": 200,
+            "data": {
+                "hits": [{
+                    "doc": { "id": "1" },
+                    "document_id": "5",
+                    "score": 1.5,
+                    "source_index": "products",
+                    "explain": { "x": 1 }
+                }],
+                "count": 1,
+                "time_taken": 0.001,
+                "semantic": { "original_query": "laptop" }
+            }
+        });
+        let resp: SearchResponse = serde_json::from_value(json).unwrap();
+        assert_eq!(resp.data.hits[0].document_id, "5");
+        let semantic = resp.data.semantic.expect("semantic present");
+        assert_eq!(semantic.original_query, "laptop");
+        assert!(semantic.bm25_keywords.is_empty());
+    }
+
+    #[test]
+    fn plain_search_response_has_no_semantic_block() {
+        let json = serde_json::json!({
+            "status": 200,
+            "data": { "hits": [], "count": 0, "time_taken": 1.0 }
+        });
+        let resp: SearchResponse = serde_json::from_value(json).unwrap();
+        assert!(resp.data.semantic.is_none());
+        let back = serde_json::to_value(&resp).unwrap();
+        assert!(back["data"].get("semantic").is_none());
     }
 
     #[test]

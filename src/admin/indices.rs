@@ -1,6 +1,10 @@
 //! Index management endpoints.
 //!
-//! Reads use the read key; create, update, and delete use the ingest key.
+//! Reads use the read key. Creating and deleting an index use the admin key
+//! (creating one needs a super-user key, `AuthKeyPermission::SUPER_USER`, in
+//! that slot). Replacing and updating an index use the ingest key, or the admin
+//! key when the config carries AI settings
+//! ([`ai`](IndexConfig::ai) or [`ai_enabled`](IndexConfig::ai_enabled)).
 
 use reqwest::Method;
 use serde::Serialize;
@@ -19,6 +23,18 @@ struct NamedIndexConfig<'a> {
     name: &'a str,
     #[serde(flatten)]
     config: &'a IndexConfig,
+}
+
+/// The key slot for a replace or update: admin when the config carries AI
+/// settings, which only a key holding `MODIFY_INDEX` may change, and ingest
+/// otherwise. Presence decides, not value: `ai_enabled: Some(false)` still
+/// selects admin.
+fn replace_or_update_slot(config: &IndexConfig) -> Operation {
+    if config.ai.is_some() || config.ai_enabled.is_some() {
+        Operation::Admin
+    } else {
+        Operation::Write
+    }
 }
 
 /// Body for index create and replace:
@@ -67,11 +83,19 @@ impl SearchcraftClient {
     /// [`create_index_overwriting`](Self::create_index_overwriting) or
     /// [`replace_index`](Self::replace_index).
     ///
+    /// Uses the admin key, which must be a super-user key
+    /// ([`AuthKeyPermission::SUPER_USER`](super::types::AuthKeyPermission::SUPER_USER),
+    /// mask `511`): the engine lets only a super user create indexes, so an
+    /// [`ADMIN`](super::types::AuthKeyPermission::ADMIN) key gets
+    /// [`Error::Authentication`](crate::Error::Authentication).
+    ///
     /// # Examples
     ///
     /// ```no_run
     /// # async fn example() -> searchcraft::error::Result<()> {
-    /// # let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+    /// # let config = searchcraft::Config::new("https://x.io", Some("k"), Some("w"))?
+    /// #     .with_admin_key("super-user-key");
+    /// # let client = searchcraft::SearchcraftClient::from_config(config)?;
     /// use std::collections::HashMap;
     /// use searchcraft::admin::types::{FieldConfig, FieldType, IndexConfig};
     ///
@@ -97,7 +121,9 @@ impl SearchcraftClient {
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured,
+    /// [`Error::Authentication`](crate::Error::Authentication) if the admin key
+    /// is not a super-user key, or
     /// [`Error::Validation`](crate::Error::Validation) if the configuration is
     /// rejected — including when an index of that name already exists.
     pub async fn create_index(
@@ -111,12 +137,16 @@ impl SearchcraftClient {
     /// Creates an index, replacing any existing index of the same name.
     ///
     /// Sends `POST /index` with `override_if_exists` set. The existing index
-    /// and its documents are discarded.
+    /// and its documents are discarded. Like
+    /// [`create_index`](Self::create_index), this uses the admin key, which
+    /// must be a super-user key.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured,
+    /// [`Error::Authentication`](crate::Error::Authentication) if the admin key
+    /// is not a super-user key, or
     /// [`Error::Validation`](crate::Error::Validation) if the configuration is
     /// rejected.
     pub async fn create_index_overwriting(
@@ -141,7 +171,7 @@ impl SearchcraftClient {
             override_if_exists,
         };
         self.transport
-            .request_data(Method::POST, "index", Operation::Write, Some(&body))
+            .request_data(Method::POST, "index", Operation::Admin, Some(&body))
             .await
     }
 
@@ -149,15 +179,30 @@ impl SearchcraftClient {
     ///
     /// Sends `PUT /index/{index_name}`. Unlike
     /// [`update_index`](Self::update_index) this is a whole-schema replacement,
-    /// so anything absent from `config` reverts to its default. `ai_enabled` is
-    /// preserved unless `config` sets it explicitly.
+    /// so anything absent from `config` reverts to its default, and it
+    /// **deletes every document in the index**: re-ingest them afterwards. Use
+    /// [`update_index`](Self::update_index) for changes that keep the
+    /// documents. An invalid config is rejected and leaves the index as it was
+    /// (engine 0.12.0+).
+    ///
+    /// The key depends on the AI settings:
+    ///
+    /// - Without [`ai`](IndexConfig::ai) and
+    ///   [`ai_enabled`](IndexConfig::ai_enabled), this uses the **ingest** key,
+    ///   and the engine keeps the index's stored AI settings.
+    /// - With either of them set (to any value), this uses the **admin** key,
+    ///   and the stored AI settings are replaced by what `config` carries: the
+    ///   stored `ai` block, provider key included, is replaced by the one sent,
+    ///   or removed when only `ai_enabled` is sent. Send the complete `ai` block
+    ///   to keep it.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, [`Error::NotFound`](crate::Error::NotFound) if
-    /// the index does not exist — use [`create_index`](Self::create_index) for
-    /// a new one — or [`Error::Validation`](crate::Error::Validation) if the
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if the key
+    /// for the chosen slot is not configured (there is no fallback to the
+    /// other slot), [`Error::NotFound`](crate::Error::NotFound) if the index
+    /// does not exist — use [`create_index`](Self::create_index) for a new one
+    /// — or [`Error::Validation`](crate::Error::Validation) if the
     /// configuration is rejected.
     pub async fn replace_index(
         &self,
@@ -173,7 +218,12 @@ impl SearchcraftClient {
             override_if_exists: true,
         };
         self.transport
-            .request_data(Method::PUT, &path, Operation::Write, Some(&body))
+            .request_data(
+                Method::PUT,
+                &path,
+                replace_or_update_slot(config),
+                Some(&body),
+            )
             .await
     }
 
@@ -193,16 +243,24 @@ impl SearchcraftClient {
     ///   string is a no-op rather than a reset.
     ///
     /// [`time_decay_field`](IndexConfig::time_decay_field) can be cleared by
-    /// sending an empty string.
+    /// sending an empty string. Leaving [`ai`](IndexConfig::ai) or
+    /// [`ai_enabled`](IndexConfig::ai_enabled) unset keeps the stored value;
+    /// setting `ai` replaces the whole stored block.
+    ///
+    /// This uses the **ingest** key, or the **admin** key when `config` sets
+    /// `ai` or `ai_enabled` (to any value): only a key holding `MODIFY_INDEX`
+    /// may change AI settings, and the engine rejects them from an ingest key.
     ///
     /// `PATCH /index/{index_name}`
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, [`Error::NotFound`](crate::Error::NotFound) if
-    /// the index does not exist, or
-    /// [`Error::Validation`](crate::Error::Validation) if the change is
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if the key
+    /// for the chosen slot is not configured (there is no fallback to the
+    /// other slot), [`Error::Authentication`](crate::Error::Authentication) if
+    /// the key in the admin slot lacks `MODIFY_INDEX`,
+    /// [`Error::NotFound`](crate::Error::NotFound) if the index does not exist,
+    /// or [`Error::Validation`](crate::Error::Validation) if the change is
     /// rejected.
     pub async fn update_index(
         &self,
@@ -213,7 +271,12 @@ impl SearchcraftClient {
         // The patch endpoint takes the config at the top level, unlike create
         // and replace which nest it under `index`.
         self.transport
-            .request_data(Method::PATCH, &path, Operation::Write, Some(config))
+            .request_data(
+                Method::PATCH,
+                &path,
+                replace_or_update_slot(config),
+                Some(config),
+            )
             .await
     }
 
@@ -221,15 +284,18 @@ impl SearchcraftClient {
     ///
     /// `DELETE /index/{index_name}`
     ///
+    /// Uses the admin key: deleting an index needs the `MODIFY_INDEX`
+    /// permission, which an ingest key lacks.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured, or
     /// [`Error::NotFound`](crate::Error::NotFound) if the index does not exist.
     pub async fn delete_index(&self, index_name: &str) -> error::Result<String> {
         let path = format!("index/{index_name}");
         self.transport
-            .request_data(Method::DELETE, &path, Operation::Write, None::<&()>)
+            .request_data(Method::DELETE, &path, Operation::Admin, None::<&()>)
             .await
     }
 

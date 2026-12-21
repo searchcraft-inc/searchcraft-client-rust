@@ -10,25 +10,29 @@ use reqwest::Method;
 use crate::client::SearchcraftClient;
 use crate::config::Operation;
 use crate::error;
+use crate::transport::Auth;
 
-use super::types::{MeasureDashboardParams, MeasureEvent, MeasureStatus};
+use super::types::{ApiResponse, MeasureDashboardParams, MeasureEvent, MeasureStatus};
 
 impl SearchcraftClient {
     /// Reports whether analytics are configured on the server.
     ///
     /// When `enabled` is `false`, every other `/measure/*` endpoint is a no-op.
     ///
-    /// `GET /measure/status`
+    /// `GET /measure/status`. The route is public: the read key is sent when
+    /// one is configured, and no `Authorization` header otherwise, so this
+    /// works with any configuration.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured. The endpoint itself is unauthenticated, so the key is
-    /// sent but not checked.
+    /// Returns [`Error::Network`](crate::Error::Network) if the instance is
+    /// unreachable.
     pub async fn get_measure_status(&self) -> error::Result<MeasureStatus> {
-        self.transport
-            .request_data(Method::GET, "measure/status", Operation::Read, None::<&()>)
-            .await
+        let envelope: ApiResponse<MeasureStatus> = self
+            .transport
+            .request_with_auth(Method::GET, "measure/status", Auth::Public, None::<&()>)
+            .await?;
+        Ok(envelope.data)
     }
 
     /// Returns the measure dashboard summary.
@@ -79,15 +83,18 @@ impl SearchcraftClient {
     /// # }
     /// ```
     ///
+    /// Uses the read key: recording events needs only search permission, so
+    /// browser code holding a public read key can send them.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
+    /// key is configured, or
     /// [`Error::Validation`](crate::Error::Validation) if the event is
     /// rejected.
     pub async fn track_measure_event(&self, event: &MeasureEvent) -> error::Result<String> {
         self.transport
-            .request_data(Method::POST, "measure/event", Operation::Write, Some(event))
+            .request_data(Method::POST, "measure/event", Operation::Read, Some(event))
             .await
     }
 
@@ -95,17 +102,20 @@ impl SearchcraftClient {
     ///
     /// `POST /measure/batch`
     ///
+    /// Uses the read key, like
+    /// [`track_measure_event`](Self::track_measure_event).
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
+    /// key is configured, or
     /// [`Error::Validation`](crate::Error::Validation) if any event is
     /// rejected.
     pub async fn track_measure_batch(&self, events: &[MeasureEvent]) -> error::Result<String> {
         // The batch endpoint expects `{ "items": [...] }`, not a bare array.
         let body = BatchMeasureRequest { items: events };
         self.transport
-            .request_data(Method::POST, "measure/batch", Operation::Write, Some(&body))
+            .request_data(Method::POST, "measure/batch", Operation::Read, Some(&body))
             .await
     }
 

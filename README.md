@@ -33,7 +33,8 @@ An async Rust client library for the <a href="https://searchcraft.io">Searchcraf
 
 - Fully typed, async API built on [`reqwest`](https://docs.rs/reqwest).
 - Composable, immutable query builder.
-- Support for all Searchcraft query kinds (fuzzy, exact, dynamic, term, more-like-this).
+- Support for all Searchcraft query kinds (fuzzy, exact, dynamic, semantic,
+  term, more-like-this).
 - Full index, document, federation, synonym, and stopword management.
 - Streaming AI search summaries over Server-Sent Events.
 - Analytics via the Measure API, including the dashboard reports.
@@ -133,17 +134,76 @@ let results = client.search_federation::<serde_json::Value>("global", &request).
 # }
 ```
 
-The `QueryBuilder` supports fuzzy, exact, and dynamic query modes, field queries,
-range queries, comparisons, boolean composition (`and`/`or`/`not`), grouping,
-pagination (`limit`/`offset`), and sorting (`order_by`). `limit` is capped at 200
-and is checked client-side before the request is sent.
+The `QueryBuilder` supports fuzzy, exact, dynamic and semantic query modes, field
+queries, range queries, comparisons, boolean composition (`and`/`or`/`not`),
+grouping, pagination (`limit`/`offset`), and sorting (`order_by`). The engine
+reduces a `limit` above its configured maximum rather than rejecting it.
+
+Builder steps insert values as given, so query syntax in them takes effect. Run
+text from user input through `searchcraft::search::query::escape` first:
+
+```rust
+use searchcraft::search::query::{escape, QueryBuilder};
+
+let user_input = "C++ (2nd ed.)";
+let request = QueryBuilder::exact()
+    .field("title", escape(user_input))
+    .build_request();
+```
+
+Options the builder does not set can be set on the request it returns. On
+engine 0.12.0+, `facets: Some(false)` skips facet counting and `facet_depth:
+Some(1)` returns top-level facet counts without children:
+
+```rust
+use searchcraft::search::query::QueryBuilder;
+
+let mut request = QueryBuilder::fuzzy().term("dragon").build_request();
+request.facet_depth = Some(1);
+```
+
+### Semantic search
+
+Engine 0.12.0+ can search by meaning: a `semantic` clause carries natural
+language, which the engine turns into keyword searches with the index's intent
+detection model. It needs a read key with the AI add-on
+(`AuthKeyPermission::READ | AuthKeyPermission::AI`; a plain read key gets
+`Error::Authentication`), and `ai_enabled` plus an `ai.intent_detection_model`
+on the index (`get_index_capabilities` reports it as
+`ai.semantic_search_configured`). The response carries a `semantic` block
+describing what the engine did:
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), None::<String>)?;
+use searchcraft::search::query::QueryBuilder;
+
+let request = QueryBuilder::semantic()
+    .term("movies about a man who loses his memory")
+    .limit(10)
+    .build_request();
+
+let response = client.search_index::<serde_json::Value>("movies", &request).await?;
+if let Some(semantic) = &response.data.semantic {
+    println!("intent: {}", semantic.detected_intent);
+    println!("keywords: {:?}", semantic.bm25_keywords);
+}
+# Ok(())
+# }
+```
+
+A request may hold one semantic clause, combined with other clauses (it cannot
+be `mustnot`). Summaries reject it. If the LLM provider fails, the engine
+answers 502 (`Error::Api`, retryable) rather than falling back to a keyword
+search.
 
 ### AI search summaries
 
 Engine 0.10.0+ can stream an LLM-generated summary of a query's results over
 Server-Sent Events. Check [`get_index_capabilities`] first — the endpoint
-requires AI features to be enabled on the index and a key with summary
-permissions:
+requires AI features to be enabled on the index and a read key with the AI
+add-on (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain read key
+gets `Error::Authentication`:
 
 ```rust,no_run
 # async fn example() -> Result<(), searchcraft::Error> {
@@ -171,8 +231,48 @@ if capabilities.ai.enabled {
 ```
 
 Malformed frames and mid-stream transport failures arrive as `Error` events
-rather than ending the stream. The configured timeout bounds only connection
-setup for this endpoint, so a slow generation is never cut short.
+rather than ending the stream. A stream that ends with neither a `Done` nor an
+`Error` event was cut short, so treat its summary as incomplete. The configured timeout bounds only connection
+setup for this endpoint, so a slow generation is never cut short. Summary
+requests always send `Accept: text/event-stream`, even if you configure another
+`Accept` header.
+
+On engine 0.12.0+, `search_federation_summary` summarizes a federation's
+results and returns the same stream. It needs a read key created for that
+federation that also carries the AI add-on, and AI settings (`ai_enabled` and
+`ai.search_summary`) on the federation itself; its member indices' settings are
+not used. `get_federation_capabilities` reports what the federation has
+configured:
+
+```rust,no_run
+# async fn example() -> Result<(), searchcraft::Error> {
+# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), None::<String>)?;
+use searchcraft::search::query::QueryBuilder;
+use searchcraft::search::types::SummaryStreamEvent;
+use searchcraft::search::StreamExt;
+
+if client.get_federation_capabilities("news").await?.ai.search_summary_configured {
+    let request = QueryBuilder::fuzzy().term("election results").build_request();
+    let mut stream = client.search_federation_summary("news", &request).await?;
+    let mut finished = false;
+    while let Some(event) = stream.next().await {
+        match event {
+            SummaryStreamEvent::Delta(d) => print!("{}", d.content),
+            SummaryStreamEvent::Done(_) => finished = true,
+            SummaryStreamEvent::Error(e) => {
+                eprintln!("summary failed: {}", e.message);
+                finished = true;
+            }
+            SummaryStreamEvent::Metadata(_) => {}
+        }
+    }
+    if !finished {
+        eprintln!("summary incomplete: the stream ended early");
+    }
+}
+# Ok(())
+# }
+```
 
 [`get_index_capabilities`]: https://docs.rs/searchcraft/latest/searchcraft/struct.SearchcraftClient.html#method.get_index_capabilities
 
@@ -262,9 +362,15 @@ has already started.
 
 ### Index management
 
+Creating an index uses the admin key, which must be a super-user key; reads use
+the read key, and updates without AI settings use the ingest key (see
+[Which key each call uses](#which-key-each-call-uses)).
+
 ```rust,no_run
 # async fn example() -> Result<(), searchcraft::Error> {
-# let client = searchcraft::SearchcraftClient::new("https://x.io", Some("k"), Some("w"))?;
+# let config = searchcraft::Config::new("https://x.io", Some("k"), Some("w"))?
+#     .with_admin_key("super-user-key");
+# let client = searchcraft::SearchcraftClient::from_config(config)?;
 use std::collections::HashMap;
 use searchcraft::admin::types::{FieldConfig, FieldType, IndexConfig};
 
@@ -350,7 +456,8 @@ if let Some(hit) = results.data.hits.first() {
     println!("{}", fetched.doc["title"]);
 }
 
-// Delete one document, or several, by your `id` field
+// Delete one document, or several, by your `id` field. Each id is escaped
+// for you, so whitespace or query syntax in it cannot match other documents.
 let deleted = client.delete_document("products", "doc-1").await?;
 println!("Removed {}", deleted.num_removed);
 client.batch_delete_documents("products", &["doc-2", "doc-3"]).await?;
@@ -453,22 +560,24 @@ client.delete_auth_key(&ingest_key.token).await?;
 # }
 ```
 
+Writes become searchable once committed, either by the index's
+`auto_commit_delay` or by `commit_transaction`.
+
 ### Additional APIs
 
 | Module         | Endpoints                                          |
 |----------------|----------------------------------------------------|
-| **Federations**| List (all, by organization), get, create, update, delete, indices, stats |
+| **Federations**| List (all, by organization), get, create, update, delete, indices, stats, capabilities |
 | **Auth keys**  | List (all, by application/organization/federation/index), get, create, update, delete, permission check (self-hosted) |
-| **Capabilities**| Per-index AI capability reporting                 |
+| **Capabilities**| Per-index and per-federation AI capability reporting |
 | **Health**     | Health check                                       |
 | **Stopwords**  | Get, get defaults, add, remove, clear              |
 | **Synonyms**   | Get, add, remove, clear                            |
 | **Transactions**| Commit, rollback index transactions               |
 | **Measure**    | Status, send events, dashboard summary/conversion/usage |
 
-This crate targets Searchcraft engine **0.11.0**. Every endpoint the engine
-exposes at that version is covered, except `POST /index/:index/hint`, which is
-marked work-in-progress server-side.
+This crate targets Searchcraft engine **0.12.0** and covers the endpoints its
+public documentation describes.
 
 ## Configuration
 
@@ -488,6 +597,41 @@ let config = Config::new(
 let client = searchcraft::SearchcraftClient::from_config(config)?;
 # Ok::<(), searchcraft::Error>(())
 ```
+
+Custom headers go on every request. `Authorization` cannot be one of them:
+the client sends the key each call needs, so `from_config` returns
+`Error::Configuration` for it.
+
+### Which key each call uses
+
+The client holds up to three keys and picks one per call. It never falls back
+to another key: a call whose key is not configured returns
+`Error::Configuration` without sending anything.
+
+| Key | Used for |
+|-----|----------|
+| read | Searches and summaries, reading indexes, documents and federations, federation capabilities and stats, measure events and dashboards |
+| ingest | Inserting and deleting documents, transactions, synonyms and stopwords (reads included), creating federations, listing federations by organization, and replacing or updating an index **without** AI settings |
+| admin | Creating indexes (needs a super-user key, mask `511`), deleting indexes, replacing or updating an index **with** AI settings (`ai` or `ai_enabled` set, to any value), updating and deleting federations, and managing auth keys |
+
+`health_check` and `get_measure_status` are public: they send the read key when
+one is configured and no `Authorization` header otherwise.
+
+Some calls need more than the usual permissions of their key:
+
+- Summaries and `semantic` queries need a read key with the AI add-on
+  (`AuthKeyPermission::READ | AuthKeyPermission::AI`); a plain read key gets
+  `Error::Authentication`.
+- The measure dashboards need a read key with the analytics add-on
+  (`AuthKeyPermission::READ | AuthKeyPermission::ANALYTICS`).
+- Federation reads, searches and summaries need a read key created for that
+  federation (its `federation_name`), with the AI add-on for summaries.
+- Creating an index needs a super-user key (`AuthKeyPermission::SUPER_USER`) in
+  the admin slot; an `ADMIN` key (mask `63`) covers every other admin call.
+
+`replace_index` without AI settings keeps the index's stored AI settings. With
+AI settings it replaces them with what you send, so send the complete `ai`
+block.
 
 ## Error handling
 

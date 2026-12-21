@@ -16,6 +16,9 @@ impl SearchcraftClient {
     ///
     /// `GET /index/{index_name}/synonyms`
     ///
+    /// Uses the ingest key: reading synonyms needs the `MODIFY_SYNONYMS`
+    /// permission, which a read key lacks.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no

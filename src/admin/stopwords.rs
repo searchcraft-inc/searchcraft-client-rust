@@ -15,6 +15,9 @@ impl SearchcraftClient {
     ///
     /// `GET /index/{index_name}/stopwords`
     ///
+    /// Uses the ingest key: reading stopwords needs the `MODIFY_STOP_WORDS`
+    /// permission, which a read key lacks.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
@@ -33,6 +36,9 @@ impl SearchcraftClient {
     /// customized list returned by [`get_stopwords`](Self::get_stopwords).
     ///
     /// `GET /index/{index_name}/stopwords/default`
+    ///
+    /// Uses the ingest key: the engine requires the `MODIFY_DOCUMENTS`
+    /// permission for this route.
     ///
     /// # Errors
     ///

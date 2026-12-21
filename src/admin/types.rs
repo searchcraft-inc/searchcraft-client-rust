@@ -213,8 +213,19 @@ pub struct AiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_base_url: Option<String>,
     /// API key for providers that require one.
+    ///
+    /// Reads return it redacted unless the key holds `MODIFY_INDEX` (for an
+    /// index) or `MODIFY_DOCUMENTS` (for a federation).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_api_key: Option<String>,
+    /// The model that detects the intent of a
+    /// [`semantic`](crate::search::types::SearchQuery::semantic) query; setting
+    /// it enables semantic search (engine 0.12.0+).
+    ///
+    /// Self-hosted only, like [`llm_provider`](Self::llm_provider): Searchcraft
+    /// Cloud configures semantic search itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_detection_model: Option<String>,
 }
 
 impl AiConfig {
@@ -228,11 +239,12 @@ impl AiConfig {
             llm_region: None,
             llm_base_url: None,
             llm_api_key: None,
+            intent_detection_model: None,
         }
     }
 }
 
-/// Which AI features are configured for an index.
+/// Which AI features are configured for an index or federation.
 ///
 /// The server camelCases these fields, unlike the rest of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +258,17 @@ pub struct AiCapabilities {
     pub llm_provider_configured: bool,
     /// Whether an LLM model is configured.
     pub llm_model_configured: bool,
+    /// Whether [`semantic`](crate::search::types::SearchQuery::semantic)
+    /// queries can run. `false` when the engine predates 0.12.0 and does not
+    /// report it.
+    #[serde(default)]
+    pub semantic_search_configured: bool,
+    /// Whether an
+    /// [`intent_detection_model`](AiConfig::intent_detection_model) is
+    /// configured. `false` when the engine predates 0.12.0 and does not report
+    /// it.
+    #[serde(default)]
+    pub intent_detection_model_configured: bool,
 }
 
 /// Response payload from `GET /index/{index_name}/capabilities`.
@@ -254,6 +277,13 @@ pub struct IndexCapabilities {
     /// AI capability status for the index.
     pub ai: AiCapabilities,
 }
+
+/// Response payload from `GET /federation/{federation_name}/capabilities`
+/// (engine 0.12.0+).
+///
+/// The same shape as [`IndexCapabilities`], describing the federation's own
+/// AI settings.
+pub type FederationCapabilities = IndexCapabilities;
 
 /// Document ingestion processing options for an index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,11 +330,24 @@ pub struct IndexConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ingestion: Option<IngestionConfig>,
     /// Whether AI-powered features are enabled for this index (engine
-    /// 0.10.0+). Changing this requires an admin-level key.
+    /// 0.10.0+).
+    ///
+    /// Setting this (or [`ai`](Self::ai)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key, because only a key holding
+    /// `MODIFY_INDEX` may change AI settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_enabled: Option<bool>,
     /// AI configuration for LLM-powered features such as search summarization
     /// (engine 0.10.0+).
+    ///
+    /// Setting this (or [`ai_enabled`](Self::ai_enabled)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key. [`AiConfig::llm_api_key`] comes back
+    /// redacted from [`get_index`](crate::SearchcraftClient::get_index) unless
+    /// the read key holds `MODIFY_INDEX`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiConfig>,
 }
@@ -365,6 +408,16 @@ pub struct Federation {
     pub organization_id: Option<String>,
     /// The indices that make up this federation.
     pub index_configurations: Vec<FederationIndexConfig>,
+    /// Whether the federation's own AI features are enabled (engine 0.12.0+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_enabled: Option<bool>,
+    /// The federation's own AI configuration (engine 0.12.0+). Federation
+    /// summaries and semantic searches use only this, never the member
+    /// indices' settings. [`AiConfig::llm_api_key`] comes back redacted unless
+    /// the key holds `MODIFY_DOCUMENTS`, so a federation read key never sees
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
 }
 
 /// Request payload to create or update a federation.
@@ -385,6 +438,19 @@ pub struct FederationRequest {
     pub organization_id: Option<String>,
     /// The indices that make up this federation, with their relevance weights.
     pub index_configurations: Vec<FederationIndexConfig>,
+    /// Turns the federation's own AI features on or off (engine 0.12.0+).
+    ///
+    /// Left unset, [`update_federation`](crate::SearchcraftClient::update_federation)
+    /// keeps the stored value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_enabled: Option<bool>,
+    /// The federation's own AI configuration, used by federation summaries and
+    /// semantic searches (engine 0.12.0+).
+    ///
+    /// Left unset, [`update_federation`](crate::SearchcraftClient::update_federation)
+    /// keeps the stored block; set, it replaces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
 }
 
 impl FederationRequest {
@@ -418,27 +484,11 @@ impl FederationRequest {
     }
 }
 
-/// Statistics for a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationStats {
-    /// Name of the federation these stats describe.
-    pub federation_name: String,
-    /// Total documents across every federated index.
-    pub num_docs: u64,
-    /// Per-index breakdown.
-    pub indices: Vec<FederationIndexStats>,
-}
-
-/// Per-index statistics within a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationIndexStats {
-    /// Name of the index.
-    pub index_name: String,
-    /// Documents held by this index.
-    pub num_docs: u64,
-    /// Disk usage in bytes.
-    pub space_usage: u64,
-}
+/// Response from `GET /federation/{federation_name}/stats`.
+///
+/// The same shape as [`AllIndexStatsResponse`], counting only the
+/// federation's member indices.
+pub type FederationStats = AllIndexStatsResponse;
 
 /// Response from document delete operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -447,6 +497,15 @@ pub struct DocumentDeleteResponse {
     pub detail: String,
     /// Number of documents removed.
     pub num_removed: u64,
+}
+
+/// Response from
+/// [`delete_document_by_internal_id`](crate::SearchcraftClient::delete_document_by_internal_id),
+/// which reports no count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDeleteDetail {
+    /// Human-readable description of what was deleted.
+    pub detail: String,
 }
 
 /// Individual permission bits an authentication key can carry.

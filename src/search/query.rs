@@ -31,6 +31,81 @@ use std::fmt::Write;
 use super::types::{OccurMode, QueryMode, QueryPayload, SearchQuery, SearchRequest};
 use crate::types::SortDirection;
 
+/// Characters the query language reserves: the ones listed on the Search
+/// page, plus `<`, `>` (which start a range such as `price:>10`) and `'`
+/// (which quotes a phrase). Whitespace and a leading `-` are handled in
+/// [`escape`].
+const RESERVED: [char; 19] = [
+    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', '<', '>', '\'',
+];
+
+/// Values the query parser reads as operators unless escaped.
+const OPERATOR_WORDS: [&str; 4] = ["AND", "OR", "NOT", "IN"];
+
+/// Escapes a value so the engine reads it literally inside a query string.
+///
+/// Prefixes each character the query language reserves with a backslash:
+///
+/// - `+`, `,`, `^`, `` ` ``, `:`, `{`, `}`, `"`, `[`, `]`, `(`, `)`, `~`, `!`,
+///   `\`, `*`, `<`, `>` and `'`. Without this, `id:>10` is a range that
+///   matches every id sorting after `10`;
+/// - every whitespace character ([`char::is_whitespace`], the Unicode
+///   `White_Space` property), because any of them ends a term: unescaped,
+///   `id:a<tab>b` matches the id `a`;
+/// - a `-` at the start of the value, which would otherwise be a 400;
+/// - the first character of a value that is exactly `AND`, `OR`, `NOT` or
+///   `IN` (the parser's operators, in capitals), and of a value of three or
+///   more characters that starts and ends with `/` (a regular expression,
+///   which the engine refuses). Both would otherwise be a 400. Any other `/`
+///   is left alone, so facet paths such as `/fiction/sci` still work.
+///
+/// Everything else, a later `-` and `.` included, is left as is: the parser
+/// keeps a backslash in front of a character it does not treat as special,
+/// so escaping more would change the term.
+///
+/// For the operator words and the `/…/` shape, the backslash stays in the
+/// term, as it does for `<` and `>`; a `text` field's tokenizer drops it, so
+/// the value matches as itself. On a `facet` field, a value that starts and
+/// ends with `/` is an [`Error::Validation`](crate::Error::Validation) from
+/// the engine either way.
+///
+/// The [`QueryBuilder`] steps never escape on their own, because callers pass
+/// query syntax through them (`field("category", "/fiction/*")`). Run values
+/// that come from user input through this function first.
+///
+/// ```
+/// use searchcraft::search::query::{escape, QueryBuilder};
+///
+/// assert_eq!(escape("a b:(c)"), r"a\ b\:\(c\)");
+/// assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
+/// assert_eq!(escape("-a\tb-c"), "\\-a\\\tb-c");
+/// assert_eq!(escape("OR"), r"\OR");
+/// assert_eq!(escape("/sku/"), r"\/sku/");
+/// assert_eq!(escape("/fiction/sci"), "/fiction/sci");
+///
+/// let user_input = "C++ (2nd ed.)";
+/// let query = QueryBuilder::exact().field("title", escape(user_input)).build();
+/// assert_eq!(
+///     serde_json::to_value(&query).unwrap(),
+///     serde_json::json!({ "exact": { "ctx": r"title:C\+\+\ \(2nd\ ed.\)" } })
+/// );
+/// ```
+#[must_use]
+pub fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 1);
+    let regex_shape = value.chars().count() >= 3 && value.starts_with('/') && value.ends_with('/');
+    if OPERATOR_WORDS.contains(&value) || regex_shape {
+        out.push('\\');
+    }
+    for (at, c) in value.char_indices() {
+        if RESERVED.contains(&c) || c.is_whitespace() || (at == 0 && c == '-') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// An immutable, chainable builder for constructing Searchcraft search queries.
 ///
 /// Each method returns a new `QueryBuilder` instance, leaving the original
@@ -76,6 +151,30 @@ impl QueryBuilder {
         Self::new(QueryMode::Dynamic)
     }
 
+    /// Create a semantic query builder (engine 0.12.0+).
+    ///
+    /// A semantic clause carries natural language, not query syntax, so only
+    /// [`term`](Self::term) is meaningful in this mode; the builder does not
+    /// stop you from adding other steps. See [`SearchQuery::semantic`] for the
+    /// key and index configuration it needs.
+    ///
+    /// ```
+    /// use searchcraft::search::query::QueryBuilder;
+    ///
+    /// let request = QueryBuilder::semantic()
+    ///     .term("movies about a man who loses his memory")
+    ///     .build_request();
+    /// assert_eq!(
+    ///     serde_json::to_value(&request).unwrap(),
+    ///     serde_json::json!({
+    ///         "query": { "semantic": { "ctx": "movies about a man who loses his memory" } }
+    ///     })
+    /// );
+    /// ```
+    pub fn semantic() -> Self {
+        Self::new(QueryMode::Semantic)
+    }
+
     /// Set the occur mode for boolean composition.
     #[must_use]
     pub fn occur(mut self, occur: OccurMode) -> Self {
@@ -84,6 +183,9 @@ impl QueryBuilder {
     }
 
     /// Add a search term.
+    ///
+    /// The term is inserted as given, so query syntax in it takes effect. Pass
+    /// text from user input through [`escape`] first.
     #[must_use]
     pub fn term(mut self, term: impl Into<String>) -> Self {
         self.parts.push(term.into());
@@ -91,6 +193,9 @@ impl QueryBuilder {
     }
 
     /// Add a `field:value` query.
+    ///
+    /// The value is inserted as given; pass values from user input through
+    /// [`escape`] first.
     #[must_use]
     pub fn field(mut self, field: &str, value: impl std::fmt::Display) -> Self {
         self.parts.push(format!("{field}:{value}"));
@@ -98,6 +203,9 @@ impl QueryBuilder {
     }
 
     /// Add a `field:IN [v1 v2 ...]` query.
+    ///
+    /// The values are inserted as given; pass values from user input through
+    /// [`escape`] first.
     #[must_use]
     pub fn field_in<V: std::fmt::Display>(mut self, field: &str, values: &[V]) -> Self {
         let vals: Vec<String> = values.iter().map(ToString::to_string).collect();
@@ -191,6 +299,7 @@ impl QueryBuilder {
             QueryMode::Fuzzy => SearchQuery::fuzzy(ctx),
             QueryMode::Exact => SearchQuery::exact(ctx),
             QueryMode::Dynamic => SearchQuery::dynamic(ctx),
+            QueryMode::Semantic => SearchQuery::semantic(ctx),
         };
         if let Some(occur) = self.occur {
             q = q.with_occur(occur);
@@ -201,8 +310,8 @@ impl QueryBuilder {
     /// Build a complete [`SearchRequest`] from this builder.
     ///
     /// Request options the builder does not cover — `time_decay_field`,
-    /// `index_weighting`, `minimum_number_should_match` — can be set on the
-    /// returned value.
+    /// `index_weighting`, `minimum_number_should_match`, `facets`,
+    /// `facet_depth` — can be set on the returned value.
     #[must_use]
     pub fn build_request(&self) -> SearchRequest {
         SearchRequest {
@@ -214,6 +323,8 @@ impl QueryBuilder {
             time_decay_field: None,
             index_weighting: None,
             minimum_number_should_match: None,
+            facets: None,
+            facet_depth: None,
         }
     }
 }
@@ -376,6 +487,93 @@ mod tests {
         assert_eq!(json["offset"], 20);
         assert_eq!(json["order_by"], "price");
         assert_eq!(json["sort"], "asc");
+    }
+
+    #[test]
+    fn semantic_builder_builds_a_semantic_clause() {
+        // fixtures/query-builder/build.json → QRY-010-semantic
+        let req = QueryBuilder::semantic()
+            .term("movies about a man who loses his memory")
+            .build_request();
+        assert_eq!(
+            serde_json::to_value(&req).unwrap(),
+            serde_json::json!({
+                "query": { "semantic": { "ctx": "movies about a man who loses his memory" } }
+            })
+        );
+
+        let q = QueryBuilder::semantic()
+            .term("tom hanks movies")
+            .occur(OccurMode::Must)
+            .build();
+        assert_eq!(
+            serde_json::to_value(&q).unwrap(),
+            serde_json::json!({ "occur": "must", "semantic": { "ctx": "tom hanks movies" } })
+        );
+    }
+
+    #[test]
+    fn escape_backslashes_every_reserved_character() {
+        // fixtures/query-builder/build.json → QRY-020-escape
+        assert_eq!(
+            escape(r#"C++ (2nd ed.): "Tips" ~ * !"#),
+            r#"C\+\+\ \(2nd\ ed.\)\:\ \"Tips\"\ \~\ \*\ \!"#
+        );
+        assert_eq!(escape(r"a,b^c`d{e}f[g]h\i"), r"a\,b\^c\`d\{e\}f\[g\]h\\i");
+    }
+
+    #[test]
+    fn escape_covers_comparison_signs_and_the_single_quote() {
+        // fixtures/query-builder/build.json → QRY-020-escape-comparison-and-quote
+        assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
+    }
+
+    #[test]
+    fn escape_covers_every_whitespace_character_and_a_leading_minus() {
+        // fixtures/query-builder/build.json → QRY-020-escape-whitespace-and-leading-minus
+        assert_eq!(
+            escape("-a\tb\nc\u{a0}d\u{2003}e\u{85}f\u{b}g-h"),
+            "\\-a\\\tb\\\nc\\\u{a0}d\\\u{2003}e\\\u{85}f\\\u{b}g-h"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_characters_that_are_not_whitespace_to_the_engine() {
+        // fixtures/query-builder/build.json → QRY-020-escape-not-whitespace
+        assert_eq!(
+            escape("k\u{feff}l\u{1c}m\u{1f}n"),
+            "k\u{feff}l\u{1c}m\u{1f}n"
+        );
+    }
+
+    #[test]
+    fn escape_marks_operator_words_in_capitals_only() {
+        // fixtures/query-builder/build.json → QRY-020-escape-reserved-word,
+        // QRY-020-escape-reserved-word-lowercase
+        for word in ["AND", "OR", "NOT", "IN"] {
+            assert_eq!(escape(word), format!("\\{word}"));
+        }
+        for value in ["or", "Or", "in", "IN-7", "ORE", "NOTE"] {
+            assert_eq!(escape(value), value);
+        }
+    }
+
+    #[test]
+    fn escape_marks_only_the_regular_expression_shape() {
+        // fixtures/query-builder/build.json → QRY-020-escape-regex-shape,
+        // QRY-020-escape-facet-path
+        assert_eq!(escape("/sku/"), r"\/sku/");
+        assert_eq!(escape("/a b/"), r"\/a\ b/");
+        for value in ["/fiction/sci", "/a", "//", "/", "a/b/"] {
+            assert_eq!(escape(value), value);
+        }
+    }
+
+    #[test]
+    fn escape_leaves_plain_values_unchanged() {
+        // fixtures/query-builder/build.json → QRY-020-escape-plain
+        assert_eq!(escape("dark-fantasy_2024"), "dark-fantasy_2024");
+        assert_eq!(escape("SKU-1"), "SKU-1");
     }
 
     #[test]

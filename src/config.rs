@@ -14,14 +14,24 @@ use crate::error::Error;
 /// Default request timeout (30 seconds).
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The kind of operation, used to select the correct API key.
+/// The key slot an operation uses, which selects the API key it sends.
+///
+/// Each client method documents its slot. There is no fallback between slots:
+/// a method whose slot is empty returns
+/// [`Error::Configuration`] without sending
+/// anything, even when another key is configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
-    /// Read operations (search, get).
+    /// The read key: searches, summaries, reading indexes, documents and
+    /// federations, measure events and dashboards.
     Read,
-    /// Write / ingest operations (index documents, delete).
+    /// The ingest key: document, synonym, stopword and transaction operations,
+    /// creating federations, and replacing or updating an index without AI
+    /// settings.
     Write,
-    /// Administrative operations (manage auth keys, self-hosted).
+    /// The admin key: creating (super-user key) and deleting indexes,
+    /// replacing or updating an index with AI settings, updating and deleting
+    /// federations, and auth key management.
     Admin,
 }
 
@@ -47,6 +57,17 @@ impl Config {
     ///
     /// At least one of `read_key` or `ingest_key` must be provided. Admin
     /// endpoints additionally need [`with_admin_key`](Self::with_admin_key).
+    ///
+    /// - `read_key` is used for searches and summaries (a summary or a
+    ///   `semantic` query needs a key with the AI add-on, such as
+    ///   `AuthKeyPermission::READ | AuthKeyPermission::AI`), for reading
+    ///   indexes, documents and federations, and for measure events and
+    ///   dashboards. Federation reads need a read key created for that
+    ///   federation. The health check and measure status send it when set.
+    /// - `ingest_key` is used for document, synonym, stopword and transaction
+    ///   operations (synonym and stopword reads included), for creating
+    ///   federations, and for replacing or updating an index whose config
+    ///   carries no AI settings.
     ///
     /// ```
     /// # fn main() -> searchcraft::error::Result<()> {
@@ -90,7 +111,14 @@ impl Config {
         })
     }
 
-    /// Set the admin key (required for self-hosted auth management).
+    /// Set the admin key.
+    ///
+    /// It is used for creating indexes (which needs a super-user key,
+    /// `AuthKeyPermission::SUPER_USER`), deleting indexes, replacing or
+    /// updating an index whose config carries AI settings (`ai` or
+    /// `ai_enabled`), updating and deleting federations, and managing auth keys
+    /// on self-hosted instances. Mask `63` (`AuthKeyPermission::ADMIN`) covers
+    /// everything but index creation.
     #[must_use]
     pub fn with_admin_key(mut self, key: impl Into<String>) -> Self {
         self.admin_key = Some(SecretString::from(key.into()));
@@ -105,6 +133,10 @@ impl Config {
     }
 
     /// Add a custom header sent with every request.
+    ///
+    /// `Authorization` is not allowed (building the client fails with
+    /// [`Error::Configuration`]): the client sends the key each call needs,
+    /// and public calls made without a read key send none.
     #[must_use]
     pub fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers.insert(name.into(), value.into());
@@ -135,6 +167,11 @@ impl Config {
         key.as_ref()
             .map(ExposeSecret::expose_secret)
             .ok_or_else(|| Error::Configuration(format!("{label} is required for this operation")))
+    }
+
+    /// The key for the given [`Operation`], or `None` when that slot is empty.
+    pub(crate) fn optional_api_key_for(&self, op: Operation) -> Option<&str> {
+        self.api_key_for(op).ok()
     }
 }
 
