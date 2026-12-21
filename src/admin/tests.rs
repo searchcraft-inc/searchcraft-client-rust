@@ -465,6 +465,38 @@ async fn delete_document_escapes_comparison_signs_in_the_id() {
 }
 
 #[tokio::test]
+async fn delete_document_escapes_a_tab_in_the_id() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-tab
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": { "exact": { "ctx": "id:a\\\tb" } }, "limit": 10000 }),
+        1,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.delete_document("products", "a\tb").await.unwrap();
+    assert_eq!(resp.num_removed, 1);
+}
+
+#[tokio::test]
+async fn delete_document_escapes_a_leading_minus_in_the_id() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-id-leading-minus
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({ "query": { "exact": { "ctx": r"id:\-sku" } }, "limit": 10000 }),
+        1,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let resp = client.delete_document("products", "-sku").await.unwrap();
+    assert_eq!(resp.num_removed, 1);
+}
+
+#[tokio::test]
 async fn batch_insert_documents_sends_array_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

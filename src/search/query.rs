@@ -33,24 +33,33 @@ use crate::types::SortDirection;
 
 /// Characters the query language reserves: the ones listed on the Search
 /// page, plus `<`, `>` (which start a range such as `price:>10`) and `'`
-/// (which quotes a phrase).
-const RESERVED: [char; 20] = [
-    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', ' ', '<', '>',
-    '\'',
+/// (which quotes a phrase). Whitespace and a leading `-` are handled in
+/// [`escape`].
+const RESERVED: [char; 19] = [
+    '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', '<', '>', '\'',
 ];
 
 /// Escapes a value so the engine reads it literally inside a query string.
 ///
 /// Prefixes each character the query language reserves with a backslash:
-/// `+`, `,`, `^`, `` ` ``, `:`, `{`, `}`, `"`, `[`, `]`, `(`, `)`, `~`, `!`,
-/// `\`, `*`, space, `<`, `>` and `'`. Everything else, `-` and `.` included,
-/// is left as is. Without it, `id:>10` is a range that matches every id
-/// sorting after `10`.
 ///
-/// Two values still fail after escaping, with an
+/// - `+`, `,`, `^`, `` ` ``, `:`, `{`, `}`, `"`, `[`, `]`, `(`, `)`, `~`, `!`,
+///   `\`, `*`, `<`, `>` and `'`. Without this, `id:>10` is a range that
+///   matches every id sorting after `10`;
+/// - every whitespace character ([`char::is_whitespace`], the Unicode
+///   `White_Space` property), because any of them ends a term: unescaped,
+///   `id:a<tab>b` matches the id `a`;
+/// - a `-` at the start of the value, which would otherwise be a 400.
+///
+/// Everything else, a later `-` and `.` included, is left as is: the parser
+/// keeps a backslash in front of a character it does not treat as special,
+/// so escaping more would change the term.
+///
+/// Two kinds of value still fail after escaping, with an
 /// [`Error::Validation`](crate::Error::Validation) from the engine rather than
-/// a wider match: one that starts with `-`, and one that starts and ends with
-/// `/` (a regular expression, which the engine refuses).
+/// a wider match: one that starts and ends with `/` (a regular expression,
+/// which the engine refuses), and one that is exactly `AND`, `OR`, `NOT` or
+/// `IN`.
 ///
 /// The [`QueryBuilder`] steps never escape on their own, because callers pass
 /// query syntax through them (`field("category", "/fiction/*")`). Run values
@@ -61,6 +70,7 @@ const RESERVED: [char; 20] = [
 ///
 /// assert_eq!(escape("a b:(c)"), r"a\ b\:\(c\)");
 /// assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
+/// assert_eq!(escape("-a\tb-c"), "\\-a\\\tb-c");
 ///
 /// let user_input = "C++ (2nd ed.)";
 /// let query = QueryBuilder::exact().field("title", escape(user_input)).build();
@@ -72,8 +82,8 @@ const RESERVED: [char; 20] = [
 #[must_use]
 pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        if RESERVED.contains(&c) {
+    for (at, c) in value.char_indices() {
+        if RESERVED.contains(&c) || c.is_whitespace() || (at == 0 && c == '-') {
             out.push('\\');
         }
         out.push(c);
@@ -501,6 +511,24 @@ mod tests {
     fn escape_covers_comparison_signs_and_the_single_quote() {
         // fixtures/query-builder/build.json → QRY-020-escape-comparison-and-quote
         assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
+    }
+
+    #[test]
+    fn escape_covers_every_whitespace_character_and_a_leading_minus() {
+        // fixtures/query-builder/build.json → QRY-020-escape-whitespace-and-leading-minus
+        assert_eq!(
+            escape("-a\tb\nc\u{a0}d\u{2003}e\u{85}f\u{b}g-h"),
+            "\\-a\\\tb\\\nc\\\u{a0}d\\\u{2003}e\\\u{85}f\\\u{b}g-h"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_characters_that_are_not_whitespace_to_the_engine() {
+        // fixtures/query-builder/build.json → QRY-020-escape-not-whitespace
+        assert_eq!(
+            escape("k\u{feff}l\u{1c}m\u{1f}n"),
+            "k\u{feff}l\u{1c}m\u{1f}n"
+        );
     }
 
     #[test]

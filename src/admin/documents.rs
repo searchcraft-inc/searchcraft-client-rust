@@ -106,8 +106,10 @@ impl SearchcraftClient {
     /// Deletes the documents whose own `id` field equals `document_id`.
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with an `exact`
-    /// query on `id`. The id is escaped with [`escape`], so spaces or query
-    /// syntax in it cannot widen the delete. The engine deletes only the first
+    /// query on `id`. The id is escaped with [`escape`], so whitespace or
+    /// query syntax in it cannot widen the delete. An id that starts and ends
+    /// with `/`, or is exactly `AND`, `OR`, `NOT` or `IN`, cannot be matched
+    /// this way: the engine answers 400. The engine deletes only the first
     /// `limit` matches of a query (20 when omitted), so `limit` is set to
     /// 10,000 to cover a document inserted more than once under the same id.
     /// One call therefore removes at most 10,000 documents: if `num_removed`
@@ -148,12 +150,17 @@ impl SearchcraftClient {
     /// once (`3` and `"3"` are the same id).
     ///
     /// More than 1,000 distinct ids are sent as several requests of at most
-    /// 1,000 ids each. Each request removes at most 10,000 documents; if a
-    /// request reaches that, more copies may remain, so commit and call again.
-    /// The result adds up `num_removed` across the requests, so a document
-    /// matched by two different ids in different requests is counted twice,
-    /// and carries the last request's `detail`. If a request fails, the ones
-    /// before it have already been applied.
+    /// 1,000 ids each. Each request removes at most 10,000 documents, counting
+    /// every copy of every id in it. The result adds up `num_removed` across
+    /// the requests and carries the last request's `detail`, so:
+    ///
+    /// - a `num_removed` of 10,000 or more means one request may have reached
+    ///   the limit and more copies may remain: commit and call again. A check
+    ///   for exactly 10,000 misses a capped request followed by others;
+    /// - a document matched by two different ids in different requests is
+    ///   counted twice.
+    ///
+    /// If a request fails, the ones before it have already been applied.
     ///
     /// # Errors
     ///

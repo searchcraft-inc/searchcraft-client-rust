@@ -35,8 +35,10 @@
   stored values when they are left unset (OPS-040).
 - `search::query::escape`, which backslash-escapes the characters the query
   language reserves so a value from user input matches literally (QRY-020):
-  the ones the Search page lists, and also `<`, `>` and `'`, since the
-  engine reads `id:>10` as a range and `'` as the start of a phrase.
+  the ones the Search page lists; `<`, `>` and `'`, since the engine reads
+  `id:>10` as a range and `'` as the start of a phrase; every Unicode
+  whitespace character, since any of them ends a term (`id:a<tab>b` matches
+  the id `a`); and a `-` at the start of the value, which is otherwise a 400.
   The `term`, `field` and `field_in` builder steps point to it; they still
   insert values as given.
 
@@ -104,7 +106,9 @@
   raw value with the indexed terms, so on an ordinary text `id` field ids
   such as `SKU-1` matched nothing and the call reported `num_removed: 0`
   (OPS-021). Ids must be strings, numbers or booleans; anything else is a
-  `Validation` error before sending.
+  `Validation` error before sending. Its docs say that a summed
+  `num_removed` of 10,000 or more means one request may have reached the
+  limit.
 - **Breaking:** `batch_delete_documents` with an empty list is a `Validation`
   error and sends nothing (VAL-020).
 - **Breaking:** `get_federation_stats` failed to decode every engine
