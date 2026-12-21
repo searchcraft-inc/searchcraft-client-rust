@@ -39,6 +39,9 @@ const RESERVED: [char; 19] = [
     '+', ',', '^', '`', ':', '{', '}', '"', '[', ']', '(', ')', '~', '!', '\\', '*', '<', '>', '\'',
 ];
 
+/// Values the query parser reads as operators unless escaped.
+const OPERATOR_WORDS: [&str; 4] = ["AND", "OR", "NOT", "IN"];
+
 /// Escapes a value so the engine reads it literally inside a query string.
 ///
 /// Prefixes each character the query language reserves with a backslash:
@@ -49,17 +52,22 @@ const RESERVED: [char; 19] = [
 /// - every whitespace character ([`char::is_whitespace`], the Unicode
 ///   `White_Space` property), because any of them ends a term: unescaped,
 ///   `id:a<tab>b` matches the id `a`;
-/// - a `-` at the start of the value, which would otherwise be a 400.
+/// - a `-` at the start of the value, which would otherwise be a 400;
+/// - the first character of a value that is exactly `AND`, `OR`, `NOT` or
+///   `IN` (the parser's operators, in capitals), and of a value of three or
+///   more characters that starts and ends with `/` (a regular expression,
+///   which the engine refuses). Both would otherwise be a 400. Any other `/`
+///   is left alone, so facet paths such as `/fiction/sci` still work.
 ///
 /// Everything else, a later `-` and `.` included, is left as is: the parser
 /// keeps a backslash in front of a character it does not treat as special,
 /// so escaping more would change the term.
 ///
-/// Two kinds of value still fail after escaping, with an
-/// [`Error::Validation`](crate::Error::Validation) from the engine rather than
-/// a wider match: one that starts and ends with `/` (a regular expression,
-/// which the engine refuses), and one that is exactly `AND`, `OR`, `NOT` or
-/// `IN`.
+/// For the operator words and the `/…/` shape, the backslash stays in the
+/// term, as it does for `<` and `>`; a `text` field's tokenizer drops it, so
+/// the value matches as itself. On a `facet` field, a value that starts and
+/// ends with `/` is an [`Error::Validation`](crate::Error::Validation) from
+/// the engine either way.
 ///
 /// The [`QueryBuilder`] steps never escape on their own, because callers pass
 /// query syntax through them (`field("category", "/fiction/*")`). Run values
@@ -71,6 +79,9 @@ const RESERVED: [char; 19] = [
 /// assert_eq!(escape("a b:(c)"), r"a\ b\:\(c\)");
 /// assert_eq!(escape(">10 <=5 O'Brien"), r"\>10\ \<=5\ O\'Brien");
 /// assert_eq!(escape("-a\tb-c"), "\\-a\\\tb-c");
+/// assert_eq!(escape("OR"), r"\OR");
+/// assert_eq!(escape("/sku/"), r"\/sku/");
+/// assert_eq!(escape("/fiction/sci"), "/fiction/sci");
 ///
 /// let user_input = "C++ (2nd ed.)";
 /// let query = QueryBuilder::exact().field("title", escape(user_input)).build();
@@ -81,7 +92,11 @@ const RESERVED: [char; 19] = [
 /// ```
 #[must_use]
 pub fn escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
+    let mut out = String::with_capacity(value.len() + 1);
+    let regex_shape = value.chars().count() >= 3 && value.starts_with('/') && value.ends_with('/');
+    if OPERATOR_WORDS.contains(&value) || regex_shape {
+        out.push('\\');
+    }
     for (at, c) in value.char_indices() {
         if RESERVED.contains(&c) || c.is_whitespace() || (at == 0 && c == '-') {
             out.push('\\');
@@ -529,6 +544,29 @@ mod tests {
             escape("k\u{feff}l\u{1c}m\u{1f}n"),
             "k\u{feff}l\u{1c}m\u{1f}n"
         );
+    }
+
+    #[test]
+    fn escape_marks_operator_words_in_capitals_only() {
+        // fixtures/query-builder/build.json → QRY-020-escape-reserved-word,
+        // QRY-020-escape-reserved-word-lowercase
+        for word in ["AND", "OR", "NOT", "IN"] {
+            assert_eq!(escape(word), format!("\\{word}"));
+        }
+        for value in ["or", "Or", "in", "IN-7", "ORE", "NOTE"] {
+            assert_eq!(escape(value), value);
+        }
+    }
+
+    #[test]
+    fn escape_marks_only_the_regular_expression_shape() {
+        // fixtures/query-builder/build.json → QRY-020-escape-regex-shape,
+        // QRY-020-escape-facet-path
+        assert_eq!(escape("/sku/"), r"\/sku/");
+        assert_eq!(escape("/a b/"), r"\/a\ b/");
+        for value in ["/fiction/sci", "/a", "//", "/", "a/b/"] {
+            assert_eq!(escape(value), value);
+        }
     }
 
     #[test]

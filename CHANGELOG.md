@@ -38,7 +38,10 @@
   the ones the Search page lists; `<`, `>` and `'`, since the engine reads
   `id:>10` as a range and `'` as the start of a phrase; every Unicode
   whitespace character, since any of them ends a term (`id:a<tab>b` matches
-  the id `a`); and a `-` at the start of the value, which is otherwise a 400.
+  the id `a`); a `-` at the start of the value, which is otherwise a 400;
+  and the first character of a value that is exactly `AND`, `OR`, `NOT` or
+  `IN`, or that starts and ends with `/`, both otherwise a 400. Facet paths
+  such as `/fiction/sci` are unchanged.
   The `term`, `field` and `field_in` builder steps point to it; they still
   insert values as given.
 

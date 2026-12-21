@@ -497,6 +497,32 @@ async fn delete_document_escapes_a_leading_minus_in_the_id() {
 }
 
 #[tokio::test]
+async fn batch_delete_documents_escapes_operator_words_and_the_regex_shape() {
+    // fixtures/requests/documents.json → OPS-021-delete-by-ids-reserved-word-and-regex-shape
+    let server = MockServer::start().await;
+    mount_delete_by_query(
+        &server,
+        serde_json::json!({
+            "query": [
+                { "occur": "should", "exact": { "ctx": r"id:\OR" } },
+                { "occur": "should", "exact": { "ctx": r"id:\/sku/" } },
+                { "occur": "should", "exact": { "ctx": "id:IN-7" } }
+            ],
+            "limit": 10000
+        }),
+        3,
+    )
+    .await;
+
+    let client = test_client(&server.uri());
+    let resp = client
+        .batch_delete_documents("products", &["OR", "/sku/", "IN-7"])
+        .await
+        .unwrap();
+    assert_eq!(resp.num_removed, 3);
+}
+
+#[tokio::test]
 async fn batch_insert_documents_sends_array_body() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

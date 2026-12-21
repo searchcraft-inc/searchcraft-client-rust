@@ -107,9 +107,7 @@ impl SearchcraftClient {
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with an `exact`
     /// query on `id`. The id is escaped with [`escape`], so whitespace or
-    /// query syntax in it cannot widen the delete. An id that starts and ends
-    /// with `/`, or is exactly `AND`, `OR`, `NOT` or `IN`, cannot be matched
-    /// this way: the engine answers 400. The engine deletes only the first
+    /// query syntax in it cannot widen the delete. The engine deletes only the first
     /// `limit` matches of a query (20 when omitted), so `limit` is set to
     /// 10,000 to cover a document inserted more than once under the same id.
     /// One call therefore removes at most 10,000 documents: if `num_removed`
