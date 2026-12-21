@@ -125,6 +125,12 @@
 
 ### Documentation
 
+- `delete_document` and `batch_delete_documents` say that on a `text` id field
+  the delete matches by words, not the whole id: the tokenizer splits ids at
+  spaces and punctuation and lower-cases them, so deleting `1` also removes
+  `SKU-1` (observed on engine 0.12.0). They point to
+  `delete_document_by_internal_id` for deleting one particular document
+  (OPS-021).
 - `IndexConfig::auto_commit_delay` is documented in seconds, which is how the
   engine reads it, not milliseconds. The README's `Some(5000)` example, which
   set an 83-minute delay, is now `Some(5)`.
