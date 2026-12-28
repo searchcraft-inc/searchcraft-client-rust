@@ -457,7 +457,9 @@ if let Some(hit) = results.data.hits.first() {
 }
 
 // Delete one document, or several, by your `id` field. Each id is escaped
-// for you, so whitespace or query syntax in it cannot match other documents.
+// for you, so whitespace or query syntax in it cannot widen the delete. On a
+// `text` id field the match is by words: "1" would also delete "SKU-1". To
+// delete one particular document, use delete_document_by_internal_id.
 let deleted = client.delete_document("products", "doc-1").await?;
 println!("Removed {}", deleted.num_removed);
 client.batch_delete_documents("products", &["doc-2", "doc-3"]).await?;

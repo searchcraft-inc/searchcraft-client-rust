@@ -103,14 +103,22 @@ impl SearchcraftClient {
             .await
     }
 
-    /// Deletes the documents whose own `id` field equals `document_id`.
+    /// Deletes the documents whose own `id` field matches `document_id`.
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with an `exact`
     /// query on `id`. The id is escaped with [`escape`], so whitespace or
-    /// query syntax in it cannot widen the delete. The engine deletes only the first
-    /// `limit` matches of a query (20 when omitted), so `limit` is set to
-    /// 10,000 to cover a document inserted more than once under the same id.
-    /// One call therefore removes at most 10,000 documents: if `num_removed`
+    /// query syntax in it cannot widen the delete.
+    ///
+    /// On a `text` id field (the usual case) the match is by words, not the
+    /// whole id: the field's tokenizer splits ids at spaces and punctuation
+    /// and lower-cases them, and the query matches every document whose id
+    /// contains the given id's words in order. So `"1"` also removes `SKU-1`,
+    /// and `"OR"` also removes `Or-1`. To delete one particular document, use
+    /// [`delete_document_by_internal_id`](Self::delete_document_by_internal_id).
+    ///
+    /// The engine deletes only the first `limit` matches of a query (20 when
+    /// omitted), so `limit` is set to 10,000 to cover a document inserted more
+    /// than once under the same id. One call therefore removes at most 10,000 documents: if `num_removed`
     /// is 10,000, more copies may remain, so commit and call again. Deleting
     /// an id that does not exist succeeds with a `num_removed` of zero.
     ///
@@ -138,14 +146,17 @@ impl SearchcraftClient {
             .await
     }
 
-    /// Deletes the documents whose own `id` field equals any of `document_ids`.
+    /// Deletes the documents whose own `id` field matches any of
+    /// `document_ids`.
     ///
     /// Sends `DELETE /index/{index_name}/documents/query` with one `should`
     /// `exact` clause on `id` per distinct id, each escaped as in
     /// [`delete_document`](Self::delete_document), and a `limit` of 10,000.
     /// Ids may be strings or numbers (a `serde_json::Value` list can mix them);
     /// numbers are written as their decimal digits, and a repeated id is sent
-    /// once (`3` and `"3"` are the same id).
+    /// once (`3` and `"3"` are the same id). On a `text` id field each id
+    /// matches by words, not the whole id, as described for
+    /// [`delete_document`](Self::delete_document): `"1"` also removes `SKU-1`.
     ///
     /// More than 1,000 distinct ids are sent as several requests of at most
     /// 1,000 ids each. Each request removes at most 10,000 documents, counting
