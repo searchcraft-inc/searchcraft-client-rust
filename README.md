@@ -54,7 +54,7 @@ Or add it manually to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-searchcraft = "0.1"
+searchcraft = "0.2"
 ```
 
 ## Quick start
