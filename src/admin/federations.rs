@@ -10,7 +10,7 @@ use crate::client::SearchcraftClient;
 use crate::config::Operation;
 use crate::error;
 
-use super::types::{Federation, FederationRequest, FederationStats};
+use super::types::{Federation, FederationCapabilities, FederationRequest, FederationStats};
 
 impl SearchcraftClient {
     /// Lists every federation visible to the key.
@@ -48,18 +48,21 @@ impl SearchcraftClient {
     ///
     /// `GET /federation/organization/{organization_id}`
     ///
+    /// Uses the ingest key: the engine requires the `MODIFY_DOCUMENTS`
+    /// permission for this route.
+    ///
     /// # Errors
     ///
-    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
-    /// key is configured, or [`Error::NotFound`](crate::Error::NotFound) if the
-    /// organization does not exist.
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
+    /// ingest key is configured, or [`Error::NotFound`](crate::Error::NotFound)
+    /// if the organization does not exist.
     pub async fn list_federations_by_organization(
         &self,
         organization_id: &str,
     ) -> error::Result<Vec<Federation>> {
         let path = format!("federation/organization/{organization_id}");
         self.transport
-            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .request_data(Method::GET, &path, Operation::Write, None::<&()>)
             .await
     }
 
@@ -105,10 +108,14 @@ impl SearchcraftClient {
     ///
     /// `PUT /federation/{federation_name}`
     ///
+    /// Uses the admin key: the engine accepts an update only from a key scoped
+    /// to the federation or one holding `MODIFY_AUTH`, and an unscoped ingest
+    /// key is neither.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured, or
     /// [`Error::NotFound`](crate::Error::NotFound) if the federation does not
     /// exist.
     pub async fn update_federation(
@@ -118,7 +125,7 @@ impl SearchcraftClient {
     ) -> error::Result<serde_json::Value> {
         let path = format!("federation/{federation_name}");
         self.transport
-            .request_data(Method::PUT, &path, Operation::Write, Some(request))
+            .request_data(Method::PUT, &path, Operation::Admin, Some(request))
             .await
     }
 
@@ -128,21 +135,23 @@ impl SearchcraftClient {
     ///
     /// `DELETE /federation/{federation_name}`
     ///
+    /// Uses the admin key, for the same reason as
+    /// [`update_federation`](Self::update_federation).
+    ///
     /// # Errors
     ///
     /// Returns [`Error::Configuration`](crate::Error::Configuration) if no
-    /// ingest key is configured, or
+    /// admin key is configured, or
     /// [`Error::NotFound`](crate::Error::NotFound) if the federation does not
     /// exist.
     pub async fn delete_federation(&self, federation_name: &str) -> error::Result<String> {
         let path = format!("federation/{federation_name}");
         self.transport
-            .request_data(Method::DELETE, &path, Operation::Write, None::<&()>)
+            .request_data(Method::DELETE, &path, Operation::Admin, None::<&()>)
             .await
     }
 
-    /// Gets document counts and disk usage for a federation, broken down by
-    /// index.
+    /// Gets document counts for a federation, in total and per member index.
     ///
     /// `GET /federation/{federation_name}/stats`
     ///
@@ -156,6 +165,36 @@ impl SearchcraftClient {
         federation_name: &str,
     ) -> error::Result<FederationStats> {
         let path = format!("federation/{federation_name}/stats");
+        self.transport
+            .request_data(Method::GET, &path, Operation::Read, None::<&()>)
+            .await
+    }
+
+    /// Reports which AI capabilities are configured for a federation.
+    ///
+    /// The flags describe the federation's own `ai_enabled` and `ai` settings,
+    /// never its member indices'. Check
+    /// [`search_summary_configured`](super::types::AiCapabilities::search_summary_configured)
+    /// before calling [`search_federation_summary`](Self::search_federation_summary).
+    /// Added in engine 0.12.0.
+    ///
+    /// `GET /federation/{federation_name}/capabilities`
+    ///
+    /// Uses the read key, which must be a read key created for this
+    /// federation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Configuration`](crate::Error::Configuration) if no read
+    /// key is configured, or
+    /// [`Error::Authentication`](crate::Error::Authentication) if the key is not
+    /// scoped to the federation (with auth enabled the engine also answers this
+    /// way for a federation that does not exist).
+    pub async fn get_federation_capabilities(
+        &self,
+        federation_name: &str,
+    ) -> error::Result<FederationCapabilities> {
+        let path = format!("federation/{federation_name}/capabilities");
         self.transport
             .request_data(Method::GET, &path, Operation::Read, None::<&()>)
             .await

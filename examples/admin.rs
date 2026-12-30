@@ -6,19 +6,27 @@
 //! export SEARCHCRAFT_URL="https://my-instance.searchcraft.io"
 //! export SEARCHCRAFT_READ_KEY="sc-read-..."
 //! export SEARCHCRAFT_INGEST_KEY="sc-ingest-..."
+//! export SEARCHCRAFT_ADMIN_KEY="sc-super-user-..."   # creating an index needs a super-user key
 //! cargo run --example admin
 //! ```
 
 use searchcraft::admin::types::IndexConfig;
-use searchcraft::SearchcraftClient;
+use searchcraft::{Config, SearchcraftClient};
+
+/// Reads a required environment variable, as a configuration error if unset.
+fn env(name: &str) -> Result<String, searchcraft::Error> {
+    std::env::var(name).map_err(|_| searchcraft::Error::Configuration(format!("set {name}")))
+}
 
 #[tokio::main]
 async fn main() -> Result<(), searchcraft::Error> {
-    let url = std::env::var("SEARCHCRAFT_URL").expect("set SEARCHCRAFT_URL");
-    let read_key = std::env::var("SEARCHCRAFT_READ_KEY").expect("set SEARCHCRAFT_READ_KEY");
-    let ingest_key = std::env::var("SEARCHCRAFT_INGEST_KEY").expect("set SEARCHCRAFT_INGEST_KEY");
+    let url = env("SEARCHCRAFT_URL")?;
+    let read_key = env("SEARCHCRAFT_READ_KEY")?;
+    let ingest_key = env("SEARCHCRAFT_INGEST_KEY")?;
+    let admin_key = env("SEARCHCRAFT_ADMIN_KEY")?;
 
-    let client = SearchcraftClient::new(&url, Some(&read_key), Some(&ingest_key))?;
+    let config = Config::new(&url, Some(&read_key), Some(&ingest_key))?.with_admin_key(admin_key);
+    let client = SearchcraftClient::from_config(config)?;
 
     // --- List indices ---
     println!("=== Listing indices ===");

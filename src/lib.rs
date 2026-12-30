@@ -88,23 +88,27 @@
 //! ## Admin operations
 //!
 //! Management methods are available directly on [`SearchcraftClient`] when the
-//! appropriate key is configured:
+//! appropriate key is configured. Each method documents which of the read,
+//! ingest and admin keys it uses; creating an index needs a super-user key in
+//! the admin slot:
 //!
 //! ```no_run
 //! # async fn example() -> searchcraft::error::Result<()> {
-//! use searchcraft::SearchcraftClient;
+//! use searchcraft::{Config, SearchcraftClient};
 //! use searchcraft::admin::types::IndexConfig;
 //!
-//! let client = SearchcraftClient::new(
+//! let config = Config::new(
 //!     "https://my-instance.searchcraft.io",
 //!     Some("sc-read-key"),
 //!     Some("sc-ingest-key"),
-//! )?;
+//! )?
+//! .with_admin_key("sc-super-user-key");
+//! let client = SearchcraftClient::from_config(config)?;
 //!
-//! // Create an index
+//! // Create an index (admin slot, super-user key)
 //! client.create_index("products", &IndexConfig::default()).await?;
 //!
-//! // Insert a document
+//! // Insert a document (ingest slot)
 //! let doc = serde_json::json!({"id": "1", "title": "Laptop", "price": 999});
 //! client.insert_document("products", &doc).await?;
 //! # Ok(())

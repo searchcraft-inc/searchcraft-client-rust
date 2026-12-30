@@ -48,7 +48,7 @@ pub enum FieldType {
     U64,
     /// Signed 64-bit integer field.
     I64,
-    /// Timestamp field. See [`FieldConfig::precision`] for the unit.
+    /// Timestamp field.
     Datetime,
     /// Nested JSON field. See [`FieldConfig::tokenizer`] and
     /// [`FieldConfig::expand_dots`] for the JSON-specific options.
@@ -81,15 +81,6 @@ pub struct FieldConfig {
     /// Whether documents must supply this field.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required: Option<bool>,
-    /// Whether field norms are recorded, which the engine needs for length
-    /// normalization during scoring. Applies to numeric, boolean, and datetime
-    /// fields; defaults to whatever `indexed` is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fieldnorms: Option<bool>,
-    /// For datetime fields: the timestamp unit — `"seconds"`,
-    /// `"milliseconds"`, `"microseconds"`, or `"nanoseconds"`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub precision: Option<String>,
     /// For json fields: how string values within the JSON are indexed —
     /// `"raw"` (exact, case-sensitive), `"lowercase"` (case-insensitive
     /// exact), or `"default"` (tokenized full-text). Defaults to `"raw"`.
@@ -112,8 +103,6 @@ impl FieldConfig {
             fast: None,
             multi: None,
             required: None,
-            fieldnorms: None,
-            precision: None,
             tokenizer: None,
             expand_dots: None,
         }
@@ -224,8 +213,19 @@ pub struct AiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_base_url: Option<String>,
     /// API key for providers that require one.
+    ///
+    /// Reads return it redacted unless the key holds `MODIFY_INDEX` (for an
+    /// index) or `MODIFY_DOCUMENTS` (for a federation).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub llm_api_key: Option<String>,
+    /// The model that detects the intent of a
+    /// [`semantic`](crate::search::types::SearchQuery::semantic) query; setting
+    /// it enables semantic search (engine 0.12.0+).
+    ///
+    /// Self-hosted only, like [`llm_provider`](Self::llm_provider): Searchcraft
+    /// Cloud configures semantic search itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intent_detection_model: Option<String>,
 }
 
 impl AiConfig {
@@ -239,11 +239,12 @@ impl AiConfig {
             llm_region: None,
             llm_base_url: None,
             llm_api_key: None,
+            intent_detection_model: None,
         }
     }
 }
 
-/// Which AI features are configured for an index.
+/// Which AI features are configured for an index or federation.
 ///
 /// The server camelCases these fields, unlike the rest of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +258,17 @@ pub struct AiCapabilities {
     pub llm_provider_configured: bool,
     /// Whether an LLM model is configured.
     pub llm_model_configured: bool,
+    /// Whether [`semantic`](crate::search::types::SearchQuery::semantic)
+    /// queries can run. `false` when the engine predates 0.12.0 and does not
+    /// report it.
+    #[serde(default)]
+    pub semantic_search_configured: bool,
+    /// Whether an
+    /// [`intent_detection_model`](AiConfig::intent_detection_model) is
+    /// configured. `false` when the engine predates 0.12.0 and does not report
+    /// it.
+    #[serde(default)]
+    pub intent_detection_model_configured: bool,
 }
 
 /// Response payload from `GET /index/{index_name}/capabilities`.
@@ -265,6 +277,13 @@ pub struct IndexCapabilities {
     /// AI capability status for the index.
     pub ai: AiCapabilities,
 }
+
+/// Response payload from `GET /federation/{federation_name}/capabilities`
+/// (engine 0.12.0+).
+///
+/// The same shape as [`IndexCapabilities`], describing the federation's own
+/// AI settings.
+pub type FederationCapabilities = IndexCapabilities;
 
 /// Document ingestion processing options for an index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,8 +300,9 @@ pub struct IngestionConfig {
 /// defaults; on update, omitted fields are left unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct IndexConfig {
-    /// Delay in milliseconds before buffered writes are committed
-    /// automatically.
+    /// Seconds without a write before buffered writes are committed
+    /// automatically. `0` turns auto-commit off, so writes wait for
+    /// [`commit_transaction`](crate::SearchcraftClient::commit_transaction).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_commit_delay: Option<u64>,
     /// Whether to apply language-specific stemming.
@@ -310,11 +330,24 @@ pub struct IndexConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ingestion: Option<IngestionConfig>,
     /// Whether AI-powered features are enabled for this index (engine
-    /// 0.10.0+). Changing this requires an admin-level key.
+    /// 0.10.0+).
+    ///
+    /// Setting this (or [`ai`](Self::ai)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key, because only a key holding
+    /// `MODIFY_INDEX` may change AI settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai_enabled: Option<bool>,
     /// AI configuration for LLM-powered features such as search summarization
     /// (engine 0.10.0+).
+    ///
+    /// Setting this (or [`ai_enabled`](Self::ai_enabled)) makes
+    /// [`replace_index`](crate::SearchcraftClient::replace_index) and
+    /// [`update_index`](crate::SearchcraftClient::update_index) use the admin
+    /// key instead of the ingest key. [`AiConfig::llm_api_key`] comes back
+    /// redacted from [`get_index`](crate::SearchcraftClient::get_index) unless
+    /// the read key holds `MODIFY_INDEX`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiConfig>,
 }
@@ -375,6 +408,16 @@ pub struct Federation {
     pub organization_id: Option<String>,
     /// The indices that make up this federation.
     pub index_configurations: Vec<FederationIndexConfig>,
+    /// Whether the federation's own AI features are enabled (engine 0.12.0+).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_enabled: Option<bool>,
+    /// The federation's own AI configuration (engine 0.12.0+). Federation
+    /// summaries and semantic searches use only this, never the member
+    /// indices' settings. [`AiConfig::llm_api_key`] comes back redacted unless
+    /// the key holds `MODIFY_DOCUMENTS`, so a federation read key never sees
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
 }
 
 /// Request payload to create or update a federation.
@@ -395,6 +438,19 @@ pub struct FederationRequest {
     pub organization_id: Option<String>,
     /// The indices that make up this federation, with their relevance weights.
     pub index_configurations: Vec<FederationIndexConfig>,
+    /// Turns the federation's own AI features on or off (engine 0.12.0+).
+    ///
+    /// Left unset, [`update_federation`](crate::SearchcraftClient::update_federation)
+    /// keeps the stored value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_enabled: Option<bool>,
+    /// The federation's own AI configuration, used by federation summaries and
+    /// semantic searches (engine 0.12.0+).
+    ///
+    /// Left unset, [`update_federation`](crate::SearchcraftClient::update_federation)
+    /// keeps the stored block; set, it replaces it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
 }
 
 impl FederationRequest {
@@ -428,27 +484,11 @@ impl FederationRequest {
     }
 }
 
-/// Statistics for a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationStats {
-    /// Name of the federation these stats describe.
-    pub federation_name: String,
-    /// Total documents across every federated index.
-    pub num_docs: u64,
-    /// Per-index breakdown.
-    pub indices: Vec<FederationIndexStats>,
-}
-
-/// Per-index statistics within a federation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FederationIndexStats {
-    /// Name of the index.
-    pub index_name: String,
-    /// Documents held by this index.
-    pub num_docs: u64,
-    /// Disk usage in bytes.
-    pub space_usage: u64,
-}
+/// Response from `GET /federation/{federation_name}/stats`.
+///
+/// The same shape as [`AllIndexStatsResponse`], counting only the
+/// federation's member indices.
+pub type FederationStats = AllIndexStatsResponse;
 
 /// Response from document delete operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +497,15 @@ pub struct DocumentDeleteResponse {
     pub detail: String,
     /// Number of documents removed.
     pub num_removed: u64,
+}
+
+/// Response from
+/// [`delete_document_by_internal_id`](crate::SearchcraftClient::delete_document_by_internal_id),
+/// which reports no count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentDeleteDetail {
+    /// Human-readable description of what was deleted.
+    pub detail: String,
 }
 
 /// Individual permission bits an authentication key can carry.
@@ -491,6 +540,12 @@ pub mod permissions {
 /// This type therefore wraps the raw mask and offers named presets plus
 /// [`contains`](Self::contains) for testing individual bits.
 ///
+/// The presets come in two kinds. Levels ([`READ`](Self::READ),
+/// [`INGEST`](Self::INGEST), [`ADMIN`](Self::ADMIN),
+/// [`SUPER_USER`](Self::SUPER_USER)) say what a key can change. Add-ons
+/// ([`AI`](Self::AI), [`ANALYTICS`](Self::ANALYTICS)) are features a key can
+/// use on top of its level. Combine them with `|`.
+///
 /// ```
 /// use searchcraft::admin::types::{permissions, AuthKeyPermission};
 ///
@@ -498,11 +553,14 @@ pub mod permissions {
 /// assert!(key.contains(permissions::MODIFY_DOCUMENTS));
 /// assert!(!key.contains(permissions::MODIFY_AUTH));
 ///
-/// // Or build an exact mask yourself.
-/// let custom = AuthKeyPermission::from_bits(
-///     permissions::SEARCH | permissions::READ_ANALYTICS,
-/// );
-/// assert!(custom.contains(permissions::READ_ANALYTICS));
+/// // A public key that can also request AI summaries.
+/// let public_ai = AuthKeyPermission::READ | AuthKeyPermission::AI;
+/// assert_eq!(public_ai.bits(), 65);
+///
+/// // Raw bits mix in too, and `|=` adds to an existing mask.
+/// let mut custom = AuthKeyPermission::READ | permissions::READ_ANALYTICS;
+/// custom |= AuthKeyPermission::AI;
+/// assert_eq!(custom.bits(), 321);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -534,7 +592,7 @@ impl AuthKeyPermission {
     );
 
     /// Every permission the engine defines, including AI features and
-    /// analytics.
+    /// analytics (mask `511`).
     pub const SUPER_USER: Self = Self(
         permissions::SEARCH
             | permissions::MODIFY_SYNONYMS
@@ -546,6 +604,12 @@ impl AuthKeyPermission {
             | permissions::LLM_EXPANDED_KEYWORD_SEARCH
             | permissions::READ_ANALYTICS,
     );
+
+    /// Add-on: AI summaries and semantic search (mask `64`).
+    pub const AI: Self = Self(permissions::LLM_RAG_SUMMARIES);
+
+    /// Add-on: read the measure dashboards (mask `256`).
+    pub const ANALYTICS: Self = Self(permissions::READ_ANALYTICS);
 
     /// Builds a permission mask from raw bits.
     #[must_use]
@@ -589,6 +653,26 @@ impl std::ops::BitOr for AuthKeyPermission {
 
     fn bitor(self, rhs: Self) -> Self {
         Self(self.0 | rhs.0)
+    }
+}
+
+impl std::ops::BitOr<u64> for AuthKeyPermission {
+    type Output = Self;
+
+    fn bitor(self, rhs: u64) -> Self {
+        Self(self.0 | rhs)
+    }
+}
+
+impl std::ops::BitOrAssign for AuthKeyPermission {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0;
+    }
+}
+
+impl std::ops::BitOrAssign<u64> for AuthKeyPermission {
+    fn bitor_assign(&mut self, rhs: u64) {
+        self.0 |= rhs;
     }
 }
 
